@@ -856,35 +856,59 @@ local function getTargetStandPos()
 end
 
 -- ==========================================
--- KILL FARM (OWNER): BAY NÉ VẬT CẢN -> FREEZE -> SPAM M1 CLIENTSIDE
+-- KILL FARM (OWNER): BAY NÉ VẬT CẢN -> FREEZE -> M1 CHUỘT ẢO (KHÔNG ĐỤNG CHUỘT THẬT)
 -- ==========================================
 local function stopKillFarm(unfreeze)
 	isKillFarm = false
 	killFarmThread = nil
+	local char = LocalPlayer.Character
+	if char then
+		for _, tool in ipairs(char:GetChildren()) do
+			if tool:IsA("Tool") then
+				pcall(function()
+					tool:Deactivate()
+				end)
+			end
+		end
+	end
 	if unfreeze ~= false then
 		stopFreeze()
 	end
 end
 
-local function fireClientM1()
-	local mouse = LocalPlayer:GetMouse()
-	local x = (mouse and mouse.X and mouse.X > 0) and mouse.X or 500
-	local y = (mouse and mouse.Y and mouse.Y > 0) and mouse.Y or 500
+local function fireVirtualM1()
+	local char = LocalPlayer.Character
+	if not isAliveChar(char) then return end
+
+	local activatedTool = false
+	for _, item in ipairs(char:GetChildren()) do
+		if item:IsA("Tool") then
+			activatedTool = true
+			pcall(function()
+				item:Activate()
+			end)
+		end
+	end
 
 	pcall(function()
-		VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
-		task.wait(0.015)
-		VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
-	end)
-	pcall(function()
-		if typeof(mouse1click) == "function" then
-			mouse1click()
-		elseif typeof(mouse1press) == "function" and typeof(mouse1release) == "function" then
-			mouse1press()
-			task.wait(0.015)
-			mouse1release()
+		local mouse = LocalPlayer:GetMouse()
+		if mouse then
+			if typeof(mouse.Button1Down) == "Instance" or (mouse.Button1Down and mouse.Button1Down.Fire) then
+				pcall(function() mouse.Button1Down:Fire() end)
+				task.wait(0.01)
+				pcall(function() mouse.Button1Up:Fire() end)
+			end
 		end
 	end)
+
+	if not activatedTool then
+		pcall(function()
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			if hum then
+				hum:UnequipTools()
+			end
+		end)
+	end
 end
 
 local function startKillFarmLoop()
@@ -893,7 +917,7 @@ local function startKillFarmLoop()
 		while not isUnloaded and role == "owner" and isKillFarm do
 			local c = LocalPlayer.Character
 			if isAliveChar(c) then
-				fireClientM1()
+				fireVirtualM1()
 			end
 			task.wait(M1_SPAM_INTERVAL)
 		end

@@ -5,6 +5,7 @@ local OwnerName = "tinhtrungcovij"
 local SCRIPT_RAW_URL = "https://raw.githubusercontent.com/namn82099-spec/blackholescript/refs/heads/main/blackhole"
 local SETTINGS_FILE = "SkyPlatform_SpeedConfig.json"
 local OWNER_PLAT_FILE = "SkyPlatform_SavedPoints.json"
+local OWNER_SETTINGS_FILE = "SkyPlatform_OwnerConfig.json"
 
 local FIXED_FALLBACK_POS = Vector3.new(0, 1000, 0)
 
@@ -163,7 +164,7 @@ end
 loadOwnerPointsFromFile()
 
 -- ==========================================
--- LƯU & ĐỌC CẤU HÌNH CHO ALT
+-- LƯU & ĐỌC CẤU HÌNH CHO ALT & OWNER
 -- ==========================================
 local memorySpeedConfig = {
 	tweenSpeed = TWEEN_SPEED,
@@ -174,19 +175,23 @@ local memorySpeedConfig = {
 	altSymbol = "",
 }
 
+local function getConfigFilePath()
+	return (role == "owner") and OWNER_SETTINGS_FILE or SETTINGS_FILE
+end
+
 local function loadSavedConfig()
-	if role ~= "alt" then return end
 	local loadedT = memorySpeedConfig.tweenSpeed
 	local loadedD = memorySpeedConfig.dodgeSpeed
 	local loadedAutoBaseY = memorySpeedConfig.autoBaseY
 	local loadedBaseY = memorySpeedConfig.baseY
 	local loadedScan = memorySpeedConfig.scanObstacle
 	local loadedSymbol = memorySpeedConfig.altSymbol
+	local cfgFile = getConfigFilePath()
 
 	if canReadFile() then
-		local okExists, exists = pcall(isfile, SETTINGS_FILE)
+		local okExists, exists = pcall(isfile, cfgFile)
 		if okExists and exists then
-			local okRead, raw = pcall(readfile, SETTINGS_FILE)
+			local okRead, raw = pcall(readfile, cfgFile)
 			if okRead and typeof(raw) == "string" and #raw > 0 then
 				local okDecode, data = pcall(function()
 					return HttpService:JSONDecode(raw)
@@ -207,7 +212,7 @@ local function loadSavedConfig()
 					if typeof(data.scanObstacle) == "boolean" then
 						loadedScan = data.scanObstacle
 					end
-					if typeof(data.altSymbol) == "string" then
+					if role == "alt" and typeof(data.altSymbol) == "string" then
 						loadedSymbol = data.altSymbol
 					end
 				end
@@ -220,35 +225,43 @@ local function loadSavedConfig()
 	autoBaseYEnabled = loadedAutoBaseY
 	customBaseY = loadedBaseY
 	scanObstacleEnabled = loadedScan
-	altSymbol = loadedSymbol
+	if role == "alt" then
+		altSymbol = loadedSymbol
+	end
 
 	memorySpeedConfig.tweenSpeed = TWEEN_SPEED
 	memorySpeedConfig.dodgeSpeed = DODGE_SPEED
 	memorySpeedConfig.autoBaseY = autoBaseYEnabled
 	memorySpeedConfig.baseY = customBaseY
 	memorySpeedConfig.scanObstacle = scanObstacleEnabled
-	memorySpeedConfig.altSymbol = altSymbol
+	if role == "alt" then
+		memorySpeedConfig.altSymbol = altSymbol
+	end
 end
 
 local function saveConfig()
-	if role ~= "alt" then return end
 	memorySpeedConfig.tweenSpeed = TWEEN_SPEED
 	memorySpeedConfig.dodgeSpeed = DODGE_SPEED
 	memorySpeedConfig.autoBaseY = autoBaseYEnabled
 	memorySpeedConfig.baseY = customBaseY
 	memorySpeedConfig.scanObstacle = scanObstacleEnabled
-	memorySpeedConfig.altSymbol = altSymbol
+	if role == "alt" then
+		memorySpeedConfig.altSymbol = altSymbol
+	end
 	if canWriteFile() then
+		local cfgFile = getConfigFilePath()
 		pcall(function()
-			local encoded = HttpService:JSONEncode({
+			local payload = {
 				tweenSpeed = TWEEN_SPEED,
 				dodgeSpeed = DODGE_SPEED,
 				autoBaseY = autoBaseYEnabled,
 				baseY = customBaseY,
 				scanObstacle = scanObstacleEnabled,
-				altSymbol = altSymbol,
-			})
-			writefile(SETTINGS_FILE, encoded)
+			}
+			if role == "alt" then
+				payload.altSymbol = altSymbol
+			end
+			writefile(cfgFile, HttpService:JSONEncode(payload))
 		end)
 	end
 end
@@ -718,7 +731,7 @@ local function climbOrMoveYSegment(targetY, myToken)
 end
 
 local function isCustomBaseYActive()
-	return role == "alt" and autoBaseYEnabled and (tonumber(customBaseY) ~= nil)
+	return autoBaseYEnabled and (tonumber(customBaseY) ~= nil)
 end
 
 local function getComputedSkyGoalY(startY, targetY)
@@ -1066,7 +1079,7 @@ local function triggerManualResetByCommand()
 	end)
 end
 
--- Nút 1: Chỉ reset khi máu <= 97; nếu nút 1 đang bật thì đánh dấu để nút 2 đợi 1s rồi mới chạy
+-- Nút 1: Chỉ reset khi máu <= 97 (quét liên tục, tránh bỏ lỡ nếu bị đòn burst mạnh); nếu nút 1 bật thì báo nút 2 đợi 1s
 local function triggerLowHpResetOnly(char)
 	if isUnloaded or role ~= "alt" or not isAutoReset97 or lowResetBusy then return end
 	lowResetBusy = true
@@ -1078,7 +1091,7 @@ local function triggerLowHpResetOnly(char)
 		pcall(function()
 			forceResetCharacter(char or LocalPlayer.Character)
 		end)
-		task.wait(0.5)
+		task.wait(0.25)
 		lowResetBusy = false
 	end)
 end
@@ -1165,13 +1178,9 @@ attachHp97Watcher = function(char)
 	local hum = targetChar and (targetChar:FindFirstChildOfClass("Humanoid") or targetChar:WaitForChild("Humanoid", 5))
 	if isUnloaded then return end
 
-	local firedForThisChar = false
-
 	local function checkHp(hp)
-		if isUnloaded or role ~= "alt" or not isAutoReset97 then return end
-		if firedForThisChar or lowResetBusy then return end
-		if typeof(hp) == "number" and hp > 0 and hp <= 97 then
-			firedForThisChar = true
+		if isUnloaded or role ~= "alt" or not isAutoReset97 or lowResetBusy then return end
+		if typeof(hp) == "number" and hp <= 97 then
 			triggerLowHpResetOnly(LocalPlayer.Character or targetChar)
 		end
 	end
@@ -1182,14 +1191,13 @@ attachHp97Watcher = function(char)
 	end
 
 	hp97HeartbeatConn = RunService.Heartbeat:Connect(function()
-		if isUnloaded or role ~= "alt" or not isAutoReset97 then return end
-		if firedForThisChar or lowResetBusy then return end
+		if isUnloaded or role ~= "alt" or not isAutoReset97 or lowResetBusy then return end
 		local curChar = LocalPlayer.Character
 		local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
-		if curHum and curHum.Parent and curHum:GetState() ~= Enum.HumanoidStateType.Dead then
-			if curHum.Health > 0 and curHum.Health <= 97 then
+		if curHum and curHum.Parent then
+			if curHum.Health <= 97 then
 				checkHp(curHum.Health)
-			else
+			elseif curHum:GetState() ~= Enum.HumanoidStateType.Dead then
 				local altHp = getFallbackHpIfHumanoidUnchanged(curChar, curHum)
 				if altHp then
 					checkHp(altHp)
@@ -1253,7 +1261,7 @@ local function setZeroHpPressREnabled(enabled)
 end
 
 local function setAutoBaseYState(enabled)
-	if isUnloaded or role ~= "alt" then return end
+	if isUnloaded then return end
 	autoBaseYEnabled = enabled and true or false
 	saveConfig()
 	if refreshAutoBaseYButtonText then refreshAutoBaseYButtonText() end
@@ -1262,9 +1270,7 @@ end
 local function setScanObstacleState(enabled)
 	if isUnloaded then return end
 	scanObstacleEnabled = enabled and true or false
-	if role == "alt" then
-		saveConfig()
-	end
+	saveConfig()
 	if refreshScanButtonText then refreshScanButtonText() end
 end
 
@@ -1737,7 +1743,7 @@ local function buildGui()
 	local isOwner = (role == "owner")
 	local frame = Instance.new("Frame")
 	frame.Name = "MainFrame"
-	frame.Size = UDim2.fromOffset(isOwner and 268 or 224, isOwner and 484 or 442)
+	frame.Size = UDim2.fromOffset(isOwner and 268 or 224, isOwner and 542 or 442)
 	frame.Position = UDim2.new(0.5, isOwner and -134 or -112, 0.05, 0)
 	frame.BackgroundColor3 = Color3.fromRGB(28, 30, 36)
 	frame.BorderSizePixel = 0
@@ -1828,11 +1834,76 @@ local function buildGui()
 			toggleKillFarm(nextState)
 		end)
 
-		scanBtn = createButton(frame, "ScanToggleButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 174), Color3.fromRGB(45, 130, 145), "[✓] Quét vật cản: BẬT", Enum.Font.GothamSemibold, 11)
+		local ownerTweenBox = createLabeledNumberRow(frame, "OwnerTweenSpeedRow", 174, "Tween Speed", tostring(TWEEN_SPEED), "200", function(raw, box)
+			local num = tonumber(raw)
+			if num and num > 0 then
+				TWEEN_SPEED = num
+				saveConfig()
+				box.Text = tostring(TWEEN_SPEED)
+			else
+				box.Text = tostring(TWEEN_SPEED)
+			end
+		end)
+
+		local ownerDodgeBox = createLabeledNumberRow(frame, "OwnerDodgeSpeedRow", 204, "Dodge Tween", tostring(DODGE_SPEED), "370", function(raw, box)
+			local num = tonumber(raw)
+			if num and num > 0 then
+				DODGE_SPEED = num
+				saveConfig()
+				box.Text = tostring(DODGE_SPEED)
+			else
+				box.Text = tostring(DODGE_SPEED)
+			end
+		end)
+
+		local ownerBaseYBox = createLabeledNumberRow(
+			frame,
+			"OwnerBaseYRow",
+			234,
+			"Base Y",
+			tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "",
+			"vd: 1000",
+			function(raw, box)
+				if raw == "" then
+					customBaseY = nil
+					saveConfig()
+					box.Text = ""
+					return
+				end
+				local num = tonumber(raw)
+				if num then
+					customBaseY = num
+					saveConfig()
+					box.Text = tostring(customBaseY)
+				else
+					box.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
+				end
+			end
+		)
+
+		local ownerAutoBaseYBtn = createButton(frame, "OwnerAutoBaseYButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 264), Color3.fromRGB(40, 43, 52), "[ ] Base Y (TẮT)", Enum.Font.GothamSemibold, 11)
+
+		refreshAutoBaseYButtonText = function()
+			if isUnloaded or not ownerAutoBaseYBtn or not ownerAutoBaseYBtn.Parent then return end
+			if autoBaseYEnabled then
+				ownerAutoBaseYBtn.Text = "[✓] Base Y (BẬT)"
+				ownerAutoBaseYBtn.BackgroundColor3 = Color3.fromRGB(45, 130, 145)
+			else
+				ownerAutoBaseYBtn.Text = "[ ] Base Y (TẮT)"
+				ownerAutoBaseYBtn.BackgroundColor3 = Color3.fromRGB(40, 43, 52)
+			end
+		end
+
+		ownerAutoBaseYBtn.MouseButton1Click:Connect(function()
+			if isUnloaded then return end
+			setAutoBaseYState(not autoBaseYEnabled)
+		end)
+
+		scanBtn = createButton(frame, "ScanToggleButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 293), Color3.fromRGB(45, 130, 145), "[✓] Quét vật cản: BẬT", Enum.Font.GothamSemibold, 11)
 
 		local listLbl = Instance.new("TextLabel")
-		listLbl.Size = UDim2.new(1, -16, 0, 16)
-		listLbl.Position = UDim2.fromOffset(8, 203)
+		listLbl.Size = UDim2.new(1, -16, 0, 15)
+		listLbl.Position = UDim2.fromOffset(8, 320)
 		listLbl.BackgroundTransparency = 1
 		listLbl.Text = "Danh sách vị trí đã lưu (chọn 1 vị trí):"
 		listLbl.TextColor3 = Color3.fromRGB(165, 215, 255)
@@ -1843,8 +1914,8 @@ local function buildGui()
 
 		local listScroll = Instance.new("ScrollingFrame")
 		listScroll.Name = "SavedPointsScroll"
-		listScroll.Size = UDim2.new(1, -16, 0, 82)
-		listScroll.Position = UDim2.fromOffset(8, 220)
+		listScroll.Size = UDim2.new(1, -16, 0, 66)
+		listScroll.Position = UDim2.fromOffset(8, 336)
 		listScroll.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
 		listScroll.BorderSizePixel = 0
 		listScroll.ScrollBarThickness = 4
@@ -1893,7 +1964,7 @@ local function buildGui()
 		local symbolCallBox = createLabeledNumberRow(
 			frame,
 			"CallSymbolRow",
-			306,
+			406,
 			"Ký hiệu gọi",
 			callSymbolInput,
 			"nhập ký hiệu...",
@@ -1903,7 +1974,7 @@ local function buildGui()
 			end
 		)
 
-		local callBtn = createButton(frame, "CallPointButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 336), Color3.fromRGB(35, 145, 110), "GỌI VỊ TRÍ + KÝ HIỆU", Enum.Font.GothamBold, 11)
+		local callBtn = createButton(frame, "CallPointButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 435), Color3.fromRGB(35, 145, 110), "GỌI VỊ TRÍ + KÝ HIỆU", Enum.Font.GothamBold, 11)
 		callBtn.MouseButton1Click:Connect(function()
 			if isUnloaded then return end
 			local rawSym = ((symbolCallBox and symbolCallBox.Text or callSymbolInput):match("^%s*(.-)%s*$") or "")
@@ -1916,7 +1987,7 @@ local function buildGui()
 			sendSelectedPointWithSymbol(selectedListIndex, rawSym)
 		end)
 
-		local deleteBtn = createButton(frame, "DeletePointButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 368), Color3.fromRGB(145, 45, 55), "XÓA VỊ TRÍ ĐANG CHỌN", Enum.Font.GothamBold, 11)
+		local deleteBtn = createButton(frame, "DeletePointButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 464), Color3.fromRGB(145, 45, 55), "XÓA VỊ TRÍ ĐANG CHỌN", Enum.Font.GothamBold, 11)
 		deleteBtn.MouseButton1Click:Connect(function()
 			if isUnloaded then return end
 			deleteSelectedPoint()
@@ -2099,14 +2170,14 @@ local function buildGui()
 		setScanObstacleState(not scanObstacleEnabled)
 	end)
 
-	local bottomY = isOwner and 402 or 380
-	local updateBtn = createButton(frame, "UpdateButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, bottomY), Color3.fromRGB(35, 115, 165), "UPDATE", Enum.Font.GothamBold, 11)
+	local bottomY = isOwner and 492 or 380
+	local updateBtn = createButton(frame, "UpdateButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, bottomY), Color3.fromRGB(35, 115, 165), "UPDATE", Enum.Font.GothamBold, 11)
 	updateBtn.TextColor3 = Color3.fromRGB(230, 245, 255)
 	updateBtn.MouseButton1Click:Connect(function()
 		triggerAutoUpdate(updateBtn)
 	end)
 
-	local unloadBtn = createButton(frame, "UnloadButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, bottomY + 32), Color3.fromRGB(120, 35, 45), "UNLOAD", Enum.Font.GothamBold, 11)
+	local unloadBtn = createButton(frame, "UnloadButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, bottomY + 25), Color3.fromRGB(120, 35, 45), "UNLOAD", Enum.Font.GothamBold, 11)
 	unloadBtn.TextColor3 = Color3.fromRGB(255, 230, 230)
 	unloadBtn.MouseButton1Click:Connect(unloadScript)
 

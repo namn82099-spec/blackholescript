@@ -1065,7 +1065,7 @@ local function triggerManualResetByCommand()
 	end)
 end
 
--- Luồng mới: HP <= 97 -> reset -> đợi 1s -> quét liên tục HP <= 0 -> đợi 6s -> ấn R -> đợi 1s -> tween đến vị trí
+-- Luồng: HP <= 97 -> reset -> đợi 1s -> quét liên tục HP <= 0 -> đợi 6s -> ấn R -> đợi 1s -> tween đến vị trí
 local function triggerAutoReset97Flow(char)
 	if isUnloaded or role ~= "alt" or not isAutoReset97 or autoResetBusy then return end
 	autoResetBusy = true
@@ -1082,6 +1082,7 @@ local function triggerAutoReset97Flow(char)
 			end
 
 			local detectedZeroHp = false
+			local waitZeroElapsed = 0
 			while not isUnloaded and role == "alt" and isAutoReset97 and reset97CycleToken == myCycle do
 				local c = LocalPlayer.Character
 				local h = c and c:FindFirstChildOfClass("Humanoid")
@@ -1089,12 +1090,16 @@ local function triggerAutoReset97Flow(char)
 					detectedZeroHp = true
 					break
 				end
-				local state = h:GetState()
-				if h.Health <= 0 or state == Enum.HumanoidStateType.Dead then
+				local okState, state = pcall(function() return h:GetState() end)
+				if h.Health <= 0 or (okState and state == Enum.HumanoidStateType.Dead) then
 					detectedZeroHp = true
 					break
 				end
-				RunService.Heartbeat:Wait()
+				waitZeroElapsed += RunService.Heartbeat:Wait()
+				if waitZeroElapsed >= 12 then
+					detectedZeroHp = true
+					break
+				end
 			end
 
 			if not detectedZeroHp or isUnloaded or role ~= "alt" or not isAutoReset97 or reset97CycleToken ~= myCycle then
@@ -1109,6 +1114,21 @@ local function triggerAutoReset97Flow(char)
 			pressKeyR()
 
 			task.wait(1)
+			if isUnloaded or role ~= "alt" or not isAutoReset97 or reset97CycleToken ~= myCycle then
+				return
+			end
+
+			-- Đợi nhân vật hồi sinh xong để tween lên vị trí không bị trượt
+			local readyElapsed = 0
+			while not isUnloaded and role == "alt" and isAutoReset97 and reset97CycleToken == myCycle do
+				local c = LocalPlayer.Character
+				if isAliveChar(c) and getHrp(c) then
+					break
+				end
+				readyElapsed += task.wait(0.1)
+				if readyElapsed >= 8 then break end
+			end
+
 			if not isUnloaded and role == "alt" and isAutoReset97 and reset97CycleToken == myCycle then
 				respawnMovePending = false
 				goUpToPlatform()
@@ -1171,7 +1191,6 @@ attachHp97Watcher = function(char)
 		hpWatchConn = hum.HealthChanged:Connect(checkHp)
 	end
 
-	-- Quét liên tục mỗi frame để không bỏ lỡ lúc dùng chiêu làm tụt máu nhanh
 	hp97HeartbeatConn = RunService.Heartbeat:Connect(function()
 		if isUnloaded or role ~= "alt" or not isAutoReset97 then return end
 		if firedForThisChar or autoResetBusy then return end

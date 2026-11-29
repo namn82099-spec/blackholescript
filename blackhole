@@ -14,6 +14,7 @@ local DEFAULT_DODGE_SPEED = 370
 local TWEEN_SPEED = DEFAULT_TWEEN_SPEED
 local DODGE_SPEED = DEFAULT_DODGE_SPEED
 
+local STEP_STUDS = 22
 local DODGE_HORIZONTAL_STUDS = 450
 local OVERHEAD_SCAN_STUDS = 220
 local SCAN_RATE_HZ = 200
@@ -445,7 +446,7 @@ local function findClearHorizontalDodgePos(currentPos, dist, char)
 end
 
 -- ==========================================
--- DI CHUYỂN BẰNG TWEEN
+-- DI CHUYỂN BẰNG TWEEN CHIA NẤC NHỎ (GIẢM LỆCH DELTA ANTI-CHEAT)
 -- ==========================================
 local function cancelActiveMove()
 	moveToken += 1
@@ -458,8 +459,7 @@ local function cancelActiveMove()
 	if hrp then clearMovers(hrp) end
 end
 
-local function tweenSingleSegment(targetPos, myToken, onStepCheck, customSpeed)
-	if isUnloaded or not activeMoveSequence or moveToken ~= myToken then return false, false end
+local function tweenSubStep(subTargetPos, speed, myToken, onStepCheck, finalGoalPos)
 	local char = LocalPlayer.Character
 	local hrp = getHrp(char)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -467,18 +467,18 @@ local function tweenSingleSegment(targetPos, myToken, onStepCheck, customSpeed)
 
 	hrp.Anchored = false
 	clearMovers(hrp)
-	zeroCharacterVelocity(char)
 
-	local dist = (hrp.Position - targetPos).Magnitude
-	if dist <= 1.2 then
-		hrp.CFrame = CFrame.lookAt(targetPos, targetPos + hrp.CFrame.LookVector)
-		zeroCharacterVelocity(char)
+	local deltaVec = subTargetPos - hrp.Position
+	local dist = deltaVec.Magnitude
+	if dist <= 0.5 then
+		hrp.CFrame = CFrame.lookAt(subTargetPos, subTargetPos + hrp.CFrame.LookVector)
 		return true, false
 	end
 
-	local speed = math.max(customSpeed or TWEEN_SPEED, 1)
-	local duration = math.max(dist / speed, 0.02)
-	local goalCFrame = CFrame.lookAt(targetPos, targetPos + hrp.CFrame.LookVector)
+	local safeSpeed = math.max(speed or TWEEN_SPEED, 1)
+	local duration = math.max(dist / safeSpeed, 0.025)
+	local goalCFrame = CFrame.lookAt(subTargetPos, subTargetPos + hrp.CFrame.LookVector)
+	local velDir = deltaVec.Unit * math.min(safeSpeed, 120)
 
 	local tween = TweenService:Create(
 		hrp,
@@ -507,11 +507,15 @@ local function tweenSingleSegment(targetPos, myToken, onStepCheck, customSpeed)
 			return false, false
 		end
 
+		pcall(function()
+			r.AssemblyLinearVelocity = velDir
+		end)
+
 		if onStepCheck then
 			scanAccum += elapsed == 0 and SCAN_INTERVAL or 0
 			while scanAccum >= SCAN_INTERVAL do
 				scanAccum -= SCAN_INTERVAL
-				if onStepCheck(c, r, targetPos) then
+				if onStepCheck(c, r, finalGoalPos or subTargetPos) then
 					pcall(function() tween:Cancel() end)
 					doneConn:Disconnect()
 					if activeTween == tween then activeTween = nil end
@@ -524,7 +528,7 @@ local function tweenSingleSegment(targetPos, myToken, onStepCheck, customSpeed)
 		local dt = RunService.Heartbeat:Wait()
 		elapsed += dt
 		scanAccum += dt
-		if elapsed > duration + 1.5 then
+		if elapsed > duration + 1.2 then
 			break
 		end
 	end
@@ -540,8 +544,50 @@ local function tweenSingleSegment(targetPos, myToken, onStepCheck, customSpeed)
 	local finalRoot = getHrp(LocalPlayer.Character)
 	if finalRoot then
 		finalRoot.CFrame = goalCFrame
-		zeroCharacterVelocity(LocalPlayer.Character)
+		pcall(function()
+			finalRoot.AssemblyLinearVelocity = Vector3.zero
+		end)
 	end
+	return true, false
+end
+
+local function tweenSingleSegment(targetPos, myToken, onStepCheck, customSpeed)
+	if isUnloaded or not activeMoveSequence or moveToken ~= myToken then return false, false end
+	local char = LocalPlayer.Character
+	local hrp = getHrp(char)
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not isAliveChar(char) or not hrp or not hum then return false, false end
+
+	local startPos = hrp.Position
+	local totalDist = (targetPos - startPos).Magnitude
+	if totalDist <= 1.2 then
+		hrp.CFrame = CFrame.lookAt(targetPos, targetPos + hrp.CFrame.LookVector)
+		zeroCharacterVelocity(char)
+		return true, false
+	end
+
+	local stepCount = math.max(1, math.ceil(totalDist / STEP_STUDS))
+	local speed = math.max(customSpeed or TWEEN_SPEED, 1)
+
+	for i = 1, stepCount do
+		if isUnloaded or not activeMoveSequence or moveToken ~= myToken then
+			return false, false
+		end
+		local alpha = i / stepCount
+		local subTarget = startPos:Lerp(targetPos, alpha)
+		local ok, hitObstacle = tweenSubStep(subTarget, speed, myToken, onStepCheck, targetPos)
+		if hitObstacle then
+			return false, true
+		end
+		if not ok then
+			return false, false
+		end
+		if role == "alt" and i < stepCount then
+			task.wait(0.015)
+		end
+	end
+
+	zeroCharacterVelocity(LocalPlayer.Character)
 	return true, false
 end
 
@@ -899,7 +945,7 @@ local function setLowResetEnabled(enabled)
 end
 
 -- ==========================================
--- ĐỒNG BỘ ĐIỂM SET & LỆNH CHAT CHO ALT ($re, $tspeed, $dspeed, $go, $upd, $ena_lowreset, $cmd_ta, $cmd_tv)
+-- ĐỒNG BỘ ĐIỂM SET & LỆNH CHAT CHO ALT ($re, $tspeed:..., $dspeed:..., $go, $upd, $ena_lowreset, $cmd_ta, $cmd_tv)
 -- ==========================================
 local SYNC_PREFIX = "__SKYPLAT_POINT__:"
 
@@ -922,24 +968,24 @@ end
 local function announceCommandsEN()
 	if role ~= "alt" then return end
 	local lines = {
-		"Commands: re (reset + 6.5s R), tspeed{num} (tween speed + save), dspeed{num} (dodge speed + save), ena_lowreset (HP<=97 reset 7s R 2s tween)",
+		"Commands: re (reset + 6.5s R), tspeed:{num} (tween speed + save), dspeed:{num} (dodge speed + save), ena_lowreset (HP<=97 reset 7s R 2s tween)",
 		"More commands: go (tween to set plat with dodge), upd (auto update), cmd_ta (EN list), cmd_tv (VI list)"
 	}
 	for _, line in ipairs(lines) do
 		sendAntiTagChat(line)
-		task.wait(0.25)
+		task.wait(0.85)
 	end
 end
 
 local function announceCommandsVI()
 	if role ~= "alt" then return end
 	local lines = {
-		"Lenh: re (reset + 6.5s an R), tspeed{so} (tween speed + luu), dspeed{so} (dodge speed + luu), ena_lowreset (HP<=97 reset 7s R 2s tween)",
+		"Lenh: re (reset + 6.5s an R), tspeed:{so} (tween speed + luu), dspeed:{so} (dodge speed + luu), ena_lowreset (HP<=97 reset 7s R 2s tween)",
 		"Them lenh: go (bay len diem set co ne), upd (tu update), cmd_ta (danh sach tieng Anh), cmd_tv (danh sach tieng Viet)"
 	}
 	for _, line in ipairs(lines) do
 		sendAntiTagChat(line)
-		task.wait(0.25)
+		task.wait(0.85)
 	end
 end
 
@@ -954,7 +1000,7 @@ local function handleOwnerChatCommand(rawMsg)
 		return
 	end
 
-	local tValStr = lower:match("^%$tspeed%s*([%d%.]+)$")
+	local tValStr = lower:match("^%$tspeed%s*:?%s*([%d%.]+)$")
 	if tValStr then
 		local num = tonumber(tValStr)
 		if num and num > 0 then
@@ -967,7 +1013,7 @@ local function handleOwnerChatCommand(rawMsg)
 		return
 	end
 
-	local dValStr = lower:match("^%$dspeed%s*([%d%.]+)$")
+	local dValStr = lower:match("^%$dspeed%s*:?%s*([%d%.]+)$")
 	if dValStr then
 		local num = tonumber(dValStr)
 		if num and num > 0 then

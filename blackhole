@@ -960,7 +960,7 @@ local function goBackToOrigin()
 end
 
 -- ==========================================
--- RESET & ẤN R (CHỈ ALT: 6.5S CHO LỆNH $re, 7S CHO AUTO RESET HP <= 97, 6S CHO HP = 0)
+-- RESET & ẤN R (CHỈ ALT: 6.5S CHO LỆNH $re, 7S CHO AUTO RESET HP <= 97, HP=0 -> RESET -> 6S ẤN R -> 1.5S LÊN PLATFORM)
 -- ==========================================
 local function pressKeyR()
 	if isUnloaded then return end
@@ -1029,6 +1029,26 @@ local function triggerAutoReset97Flow(char)
 	end)
 end
 
+local function triggerAutoResetZeroFlow(char)
+	if isUnloaded or role ~= "alt" or not isAutoPressROnZeroHp or zeroHpPressBusy then return end
+	zeroHpPressBusy = true
+
+	task.spawn(function()
+		forceResetCharacter(char)
+
+		task.wait(6)
+		if isUnloaded or role ~= "alt" or not isAutoPressROnZeroHp then zeroHpPressBusy = false; return end
+		pressKeyR()
+
+		task.wait(1.5)
+		zeroHpPressBusy = false
+		if not isUnloaded and role == "alt" and isAutoPressROnZeroHp then
+			respawnMovePending = false
+			goUpToPlatform()
+		end
+	end)
+end
+
 attachHp97Watcher = function(char)
 	if hpWatchConn then hpWatchConn:Disconnect(); hpWatchConn = nil end
 	if isUnloaded or role ~= "alt" or not char then return end
@@ -1058,38 +1078,19 @@ attachZeroHpRWatcher = function(char)
 	if isUnloaded or not hum then return end
 
 	local firedForChar = false
-	local function triggerSixSecPressR()
-		if isUnloaded or firedForChar or not isAutoPressROnZeroHp or zeroHpPressBusy then return end
-		firedForChar = true
-		zeroHpPressBusy = true
-
-		local returnTargetPos = savedOriginCFrame and savedOriginCFrame.Position or getTargetStandPos()
-
-		task.spawn(function()
-			task.wait(6)
-			if not isUnloaded and role == "alt" and isAutoPressROnZeroHp then
-				pressKeyR()
-				task.wait(1.5)
-				if not isUnloaded and role == "alt" and isAutoPressROnZeroHp and returnTargetPos then
-					moveViaSkyToTarget(returnTargetPos, function(finalChar, root, landedPos)
-						startFreezeAtCurrentSpot(root, landedPos)
-						zeroCharacterVelocity(finalChar)
-					end)
-				end
-			end
-			zeroHpPressBusy = false
-		end)
-	end
-
 	local function checkZeroHp(hp)
+		if isUnloaded or firedForChar or not isAutoPressROnZeroHp or zeroHpPressBusy then return end
 		if hp <= 0 then
-			triggerSixSecPressR()
+			firedForChar = true
+			triggerAutoResetZeroFlow(char)
 		end
 	end
 
 	checkZeroHp(hum.Health)
 	zeroHpWatchConn = hum.HealthChanged:Connect(checkZeroHp)
-	zeroHpDiedConn = hum.Died:Connect(triggerSixSecPressR)
+	zeroHpDiedConn = hum.Died:Connect(function()
+		checkZeroHp(0)
+	end)
 end
 
 local function setLowResetEnabled(enabled)
@@ -1109,6 +1110,7 @@ local function setZeroHpPressREnabled(enabled)
 	if isUnloaded or role ~= "alt" then return end
 	isAutoPressROnZeroHp = enabled and true or false
 	if isAutoPressROnZeroHp then
+		respawnMovePending = false
 		if refreshZeroHpRButtonText then refreshZeroHpRButtonText() end
 		if LocalPlayer.Character then attachZeroHpRWatcher(LocalPlayer.Character) end
 	else
@@ -1335,7 +1337,7 @@ local function hookCharacter(char)
 			cancelActiveMove()
 			stopFreeze()
 
-			if role == "alt" and (not isAutoReset97) and (not isButtonMode) and isActive and savedOriginCFrame then
+			if role == "alt" and (not isAutoReset97) and (not isAutoPressROnZeroHp) and (not isButtonMode) and isActive and savedOriginCFrame then
 				respawnMovePending = true
 			end
 		end)
@@ -1348,7 +1350,7 @@ trackConn(LocalPlayer.CharacterAdded:Connect(function(newChar)
 	if isUnloaded then return end
 	hookCharacter(newChar)
 
-	if role == "alt" and (not isAutoReset97) and (not isButtonMode) and isActive and respawnMovePending and savedOriginCFrame then
+	if role == "alt" and (not isAutoReset97) and (not isAutoPressROnZeroHp) and (not isButtonMode) and isActive and respawnMovePending and savedOriginCFrame then
 		respawnMovePending = false
 		local hrp = newChar:WaitForChild("HumanoidRootPart", 10)
 		local hum = newChar:WaitForChild("Humanoid", 10)
@@ -1675,15 +1677,15 @@ local function buildGui()
 			setLowResetEnabled(not isAutoReset97)
 		end)
 
-		local zeroHpRBtn = createButton(frame, "ZeroHpPressRButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 140), Color3.fromRGB(40, 43, 52), "[ ] HP=0 -> 6s ấn R", Enum.Font.GothamSemibold, 11)
+		local zeroHpRBtn = createButton(frame, "ZeroHpPressRButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 140), Color3.fromRGB(40, 43, 52), "[ ] HP=0 -> 6s ấn R -> 1.5s lên plat", Enum.Font.GothamSemibold, 10)
 
 		refreshZeroHpRButtonText = function()
 			if isUnloaded or not zeroHpRBtn or not zeroHpRBtn.Parent then return end
 			if isAutoPressROnZeroHp then
-				zeroHpRBtn.Text = "[✓] HP=0 -> 6s ấn R"
+				zeroHpRBtn.Text = "[✓] HP=0 -> 6s R -> 1.5s plat"
 				zeroHpRBtn.BackgroundColor3 = Color3.fromRGB(130, 95, 35)
 			else
-				zeroHpRBtn.Text = "[ ] HP=0 -> 6s ấn R"
+				zeroHpRBtn.Text = "[ ] HP=0 -> 6s R -> 1.5s plat"
 				zeroHpRBtn.BackgroundColor3 = Color3.fromRGB(40, 43, 52)
 			end
 		end

@@ -39,6 +39,7 @@ local isUpdating = false
 local isActive = false
 local isButtonMode = false
 local isAutoReset97 = false
+local isAutoPressROnZeroHp = false
 local isKillFarm = false
 local autoBaseYEnabled = false
 local customBaseY = nil
@@ -48,10 +49,13 @@ local activeMoveSequence = false
 local freezeRenderConn = nil
 local freezeHeartConn = nil
 local hpWatchConn = nil
+local zeroHpWatchConn = nil
+local zeroHpDiedConn = nil
 local killFarmThread = nil
 local frozenCFrame = nil
 local respawnMovePending = false
 local autoResetBusy = false
+local zeroHpPressBusy = false
 local moveToken = 0
 
 local connections = {}
@@ -64,6 +68,7 @@ local customSetPoint = nil
 local savedOriginCFrame = nil
 local refreshActionButtonText = nil
 local refreshReset97ButtonText = nil
+local refreshZeroHpRButtonText = nil
 local refreshAutoBaseYButtonText = nil
 local refreshScanButtonText = nil
 local refreshAltInputsText = nil
@@ -71,6 +76,7 @@ local setPlatformFeedback = nil
 local activeGui = nil
 local triggerAutoUpdate = nil
 local attachHp97Watcher = nil
+local attachZeroHpRWatcher = nil
 
 -- ==========================================
 -- LƯU & ĐỌC CẤU HÌNH CHO ALT (SPEEDS + AUTO_BASE_Y + BASE_Y + SCAN)
@@ -954,7 +960,7 @@ local function goBackToOrigin()
 end
 
 -- ==========================================
--- RESET & ẤN R (CHỈ ALT: 6.5S CHO LỆNH $re, 7S CHO AUTO RESET HP <= 97)
+-- RESET & ẤN R (CHỈ ALT: 6.5S CHO LỆNH $re, 7S CHO AUTO RESET HP <= 97, 6S CHO HP = 0)
 -- ==========================================
 local function pressKeyR()
 	if isUnloaded then return end
@@ -1043,6 +1049,40 @@ attachHp97Watcher = function(char)
 	hpWatchConn = hum.HealthChanged:Connect(checkHp)
 end
 
+attachZeroHpRWatcher = function(char)
+	if zeroHpWatchConn then zeroHpWatchConn:Disconnect(); zeroHpWatchConn = nil end
+	if zeroHpDiedConn then zeroHpDiedConn:Disconnect(); zeroHpDiedConn = nil end
+	if isUnloaded or role ~= "alt" or not char then return end
+
+	local hum = char:WaitForChild("Humanoid", 10)
+	if isUnloaded or not hum then return end
+
+	local firedForChar = false
+	local function triggerSixSecPressR()
+		if isUnloaded or firedForChar or not isAutoPressROnZeroHp or zeroHpPressBusy then return end
+		firedForChar = true
+		zeroHpPressBusy = true
+
+		task.spawn(function()
+			task.wait(6)
+			if not isUnloaded and role == "alt" and isAutoPressROnZeroHp then
+				pressKeyR()
+			end
+			zeroHpPressBusy = false
+		end)
+	end
+
+	local function checkZeroHp(hp)
+		if hp <= 0 then
+			triggerSixSecPressR()
+		end
+	end
+
+	checkZeroHp(hum.Health)
+	zeroHpWatchConn = hum.HealthChanged:Connect(checkZeroHp)
+	zeroHpDiedConn = hum.Died:Connect(triggerSixSecPressR)
+end
+
 local function setLowResetEnabled(enabled)
 	if isUnloaded or role ~= "alt" then return end
 	isAutoReset97 = enabled and true or false
@@ -1053,6 +1093,18 @@ local function setLowResetEnabled(enabled)
 	else
 		autoResetBusy = false
 		if refreshReset97ButtonText then refreshReset97ButtonText() end
+	end
+end
+
+local function setZeroHpPressREnabled(enabled)
+	if isUnloaded or role ~= "alt" then return end
+	isAutoPressROnZeroHp = enabled and true or false
+	if isAutoPressROnZeroHp then
+		if refreshZeroHpRButtonText then refreshZeroHpRButtonText() end
+		if LocalPlayer.Character then attachZeroHpRWatcher(LocalPlayer.Character) end
+	else
+		zeroHpPressBusy = false
+		if refreshZeroHpRButtonText then refreshZeroHpRButtonText() end
 	end
 end
 
@@ -1264,6 +1316,7 @@ local function hookCharacter(char)
 	if isUnloaded then return end
 	stopFreeze()
 	attachHp97Watcher(char)
+	attachZeroHpRWatcher(char)
 
 	local hum = char:WaitForChild("Humanoid", 10)
 	if not isUnloaded and hum then
@@ -1314,9 +1367,11 @@ local function unloadScript()
 	isUnloaded = true
 	isActive = false
 	isAutoReset97 = false
+	isAutoPressROnZeroHp = false
 	isKillFarm = false
 	killFarmThread = nil
 	autoResetBusy = false
+	zeroHpPressBusy = false
 	respawnMovePending = false
 	cachedRayParams = nil
 	cachedRayChar = nil
@@ -1326,6 +1381,8 @@ local function unloadScript()
 	restoreCharacterState(LocalPlayer.Character)
 
 	if hpWatchConn then hpWatchConn:Disconnect(); hpWatchConn = nil end
+	if zeroHpWatchConn then zeroHpWatchConn:Disconnect(); zeroHpWatchConn = nil end
+	if zeroHpDiedConn then zeroHpDiedConn:Disconnect(); zeroHpDiedConn = nil end
 	for _, conn in ipairs(connections) do pcall(function() conn:Disconnect() end) end
 	table.clear(connections)
 
@@ -1343,7 +1400,7 @@ local function unloadScript()
 	if existingGui then pcall(function() existingGui:Destroy() end) end
 
 	customSetPoint, savedOriginCFrame = nil, nil
-	refreshActionButtonText, refreshReset97ButtonText, refreshAutoBaseYButtonText, refreshScanButtonText, refreshAltInputsText, setPlatformFeedback = nil, nil, nil, nil, nil, nil
+	refreshActionButtonText, refreshReset97ButtonText, refreshZeroHpRButtonText, refreshAutoBaseYButtonText, refreshScanButtonText, refreshAltInputsText, setPlatformFeedback = nil, nil, nil, nil, nil, nil, nil
 end
 
 local function fetchNoCacheRaw(url)
@@ -1496,8 +1553,8 @@ local function buildGui()
 	local isOwner = (role == "owner")
 	local frame = Instance.new("Frame")
 	frame.Name = "MainFrame"
-	frame.Size = UDim2.fromOffset(224, isOwner and 276 or 360)
-	frame.Position = UDim2.new(0.5, -112, 0.14, 0)
+	frame.Size = UDim2.fromOffset(224, isOwner and 276 or 392)
+	frame.Position = UDim2.new(0.5, -112, 0.12, 0)
 	frame.BackgroundColor3 = Color3.fromRGB(28, 30, 36)
 	frame.BorderSizePixel = 0
 	frame.Active = true
@@ -1609,7 +1666,25 @@ local function buildGui()
 			setLowResetEnabled(not isAutoReset97)
 		end)
 
-		local tweenBox = createLabeledNumberRow(frame, "TweenSpeedRow", 142, "Tween Speed", tostring(TWEEN_SPEED), "200", function(raw, box)
+		local zeroHpRBtn = createButton(frame, "ZeroHpPressRButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 140), Color3.fromRGB(40, 43, 52), "[ ] HP=0 -> 6s ấn R", Enum.Font.GothamSemibold, 11)
+
+		refreshZeroHpRButtonText = function()
+			if isUnloaded or not zeroHpRBtn or not zeroHpRBtn.Parent then return end
+			if isAutoPressROnZeroHp then
+				zeroHpRBtn.Text = "[✓] HP=0 -> 6s ấn R"
+				zeroHpRBtn.BackgroundColor3 = Color3.fromRGB(130, 95, 35)
+			else
+				zeroHpRBtn.Text = "[ ] HP=0 -> 6s ấn R"
+				zeroHpRBtn.BackgroundColor3 = Color3.fromRGB(40, 43, 52)
+			end
+		end
+
+		zeroHpRBtn.MouseButton1Click:Connect(function()
+			if isUnloaded then return end
+			setZeroHpPressREnabled(not isAutoPressROnZeroHp)
+		end)
+
+		local tweenBox = createLabeledNumberRow(frame, "TweenSpeedRow", 174, "Tween Speed", tostring(TWEEN_SPEED), "200", function(raw, box)
 			local num = tonumber(raw)
 			if num and num > 0 then
 				TWEEN_SPEED = num
@@ -1620,7 +1695,7 @@ local function buildGui()
 			end
 		end)
 
-		local dodgeBox = createLabeledNumberRow(frame, "DodgeSpeedRow", 172, "Dodge Tween", tostring(DODGE_SPEED), "370", function(raw, box)
+		local dodgeBox = createLabeledNumberRow(frame, "DodgeSpeedRow", 204, "Dodge Tween", tostring(DODGE_SPEED), "370", function(raw, box)
 			local num = tonumber(raw)
 			if num and num > 0 then
 				DODGE_SPEED = num
@@ -1634,7 +1709,7 @@ local function buildGui()
 		local baseYBox = createLabeledNumberRow(
 			frame,
 			"BaseYRow",
-			202,
+			234,
 			"Base Y",
 			tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "",
 			"vd: 1000",
@@ -1656,7 +1731,7 @@ local function buildGui()
 			end
 		)
 
-		local autoBaseYBtn = createButton(frame, "AutoBaseYButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 232), Color3.fromRGB(40, 43, 52), "[ ] Base Y", Enum.Font.GothamSemibold, 12)
+		local autoBaseYBtn = createButton(frame, "AutoBaseYButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 264), Color3.fromRGB(40, 43, 52), "[ ] Base Y", Enum.Font.GothamSemibold, 12)
 
 		refreshAutoBaseYButtonText = function()
 			if isUnloaded or not autoBaseYBtn or not autoBaseYBtn.Parent then return end
@@ -1678,6 +1753,7 @@ local function buildGui()
 			end
 			refreshAutoBaseYButtonText()
 			if refreshScanButtonText then refreshScanButtonText() end
+			if refreshZeroHpRButtonText then refreshZeroHpRButtonText() end
 		end
 
 		autoBaseYBtn.MouseButton1Click:Connect(function()
@@ -1685,7 +1761,7 @@ local function buildGui()
 			setAutoBaseYState(not autoBaseYEnabled)
 		end)
 
-		scanBtn = createButton(frame, "ScanToggleButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 264), Color3.fromRGB(45, 130, 145), "[✓] Quét vật cản: BẬT", Enum.Font.GothamSemibold, 11)
+		scanBtn = createButton(frame, "ScanToggleButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 296), Color3.fromRGB(45, 130, 145), "[✓] Quét vật cản: BẬT", Enum.Font.GothamSemibold, 11)
 	end
 
 	refreshScanButtonText = function()
@@ -1704,7 +1780,7 @@ local function buildGui()
 		setScanObstacleState(not scanObstacleEnabled)
 	end)
 
-	local bottomY = isOwner and 210 or 298
+	local bottomY = isOwner and 210 or 330
 	local updateBtn = createButton(frame, "UpdateButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, bottomY), Color3.fromRGB(35, 115, 165), "UPDATE", Enum.Font.GothamBold, 11)
 	updateBtn.TextColor3 = Color3.fromRGB(230, 245, 255)
 	updateBtn.MouseButton1Click:Connect(function()
@@ -1717,6 +1793,7 @@ local function buildGui()
 
 	refreshActionButtonText()
 	refreshReset97ButtonText()
+	refreshZeroHpRButtonText()
 	refreshAutoBaseYButtonText()
 	refreshScanButtonText()
 end

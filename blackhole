@@ -54,9 +54,9 @@ local zeroHpDiedConn = nil
 local killFarmThread = nil
 local frozenCFrame = nil
 local respawnMovePending = false
-local autoResetBusy = false
+local manualResetBusy = false
+local lowResetBusy = false
 local zeroHpPressBusy = false
-local reset97CycleToken = 0
 local moveToken = 0
 
 local connections = {}
@@ -1051,8 +1051,8 @@ local function forceResetCharacter(char)
 end
 
 local function triggerManualResetByCommand()
-	if isUnloaded or role ~= "alt" or autoResetBusy then return end
-	autoResetBusy = true
+	if isUnloaded or role ~= "alt" or manualResetBusy then return end
+	manualResetBusy = true
 
 	task.spawn(function()
 		pcall(function()
@@ -1061,66 +1061,39 @@ local function triggerManualResetByCommand()
 			if isUnloaded or role ~= "alt" then return end
 			pressKeyR()
 		end)
-		autoResetBusy = false
+		manualResetBusy = false
 	end)
 end
 
--- Luồng: HP <= 97 -> reset -> đợi 1s -> quét liên tục HP <= 0 -> đợi 6s -> ấn R -> đợi 1s -> tween đến vị trí
-local function triggerAutoReset97Flow(char)
-	if isUnloaded or role ~= "alt" or not isAutoReset97 or autoResetBusy then return end
-	autoResetBusy = true
-	reset97CycleToken += 1
-	local myCycle = reset97CycleToken
-	print("[Alt HP97] Triggered reset flow")
+-- Nút 1: Chỉ reset khi máu <= 97 (đoạn sau do nút 2 xử lý)
+local function triggerLowHpResetOnly(char)
+	if isUnloaded or role ~= "alt" or not isAutoReset97 or lowResetBusy then return end
+	lowResetBusy = true
 
 	task.spawn(function()
 		pcall(function()
 			forceResetCharacter(char or LocalPlayer.Character)
+		end)
+		task.wait(0.5)
+		lowResetBusy = false
+	end)
+end
 
-			task.wait(1)
-			if isUnloaded or role ~= "alt" or not isAutoReset97 or reset97CycleToken ~= myCycle then
-				return
-			end
+-- Nút 2: Khi máu = 0 -> đợi 6s -> ấn R -> đợi 1.5s -> bay lên vị trí
+local function triggerAutoResetZeroFlow(char)
+	if isUnloaded or role ~= "alt" or not isAutoPressROnZeroHp or zeroHpPressBusy then return end
+	zeroHpPressBusy = true
 
-			local detectedZeroHp = false
-			local waitZeroElapsed = 0
-			while not isUnloaded and role == "alt" and isAutoReset97 and reset97CycleToken == myCycle do
-				local c = LocalPlayer.Character
-				local h = c and c:FindFirstChildOfClass("Humanoid")
-				if not h or not h.Parent then
-					detectedZeroHp = true
-					break
-				end
-				local okState, state = pcall(function() return h:GetState() end)
-				if h.Health <= 0 or (okState and state == Enum.HumanoidStateType.Dead) then
-					detectedZeroHp = true
-					break
-				end
-				waitZeroElapsed += RunService.Heartbeat:Wait()
-				if waitZeroElapsed >= 12 then
-					detectedZeroHp = true
-					break
-				end
-			end
-
-			if not detectedZeroHp or isUnloaded or role ~= "alt" or not isAutoReset97 or reset97CycleToken ~= myCycle then
-				return
-			end
-
+	task.spawn(function()
+		pcall(function()
 			task.wait(6)
-			if isUnloaded or role ~= "alt" or not isAutoReset97 or reset97CycleToken ~= myCycle then
-				return
-			end
-
+			if isUnloaded or role ~= "alt" or not isAutoPressROnZeroHp then return end
 			pressKeyR()
-
-			task.wait(1)
-			if isUnloaded or role ~= "alt" or not isAutoReset97 or reset97CycleToken ~= myCycle then
-				return
-			end
+			task.wait(1.5)
+			if isUnloaded or role ~= "alt" or not isAutoPressROnZeroHp then return end
 
 			local readyElapsed = 0
-			while not isUnloaded and role == "alt" and isAutoReset97 and reset97CycleToken == myCycle do
+			while not isUnloaded and role == "alt" and isAutoPressROnZeroHp do
 				local c = LocalPlayer.Character
 				if isAliveChar(c) and getHrp(c) then
 					break
@@ -1129,28 +1102,6 @@ local function triggerAutoReset97Flow(char)
 				if readyElapsed >= 8 then break end
 			end
 
-			if not isUnloaded and role == "alt" and isAutoReset97 and reset97CycleToken == myCycle then
-				respawnMovePending = false
-				goUpToPlatform()
-			end
-		end)
-		if reset97CycleToken == myCycle then
-			autoResetBusy = false
-		end
-	end)
-end
-
-local function triggerAutoResetZeroFlow(char)
-	if isUnloaded or role ~= "alt" or not isAutoPressROnZeroHp or zeroHpPressBusy then return end
-	zeroHpPressBusy = true
-
-	task.spawn(function()
-		pcall(function()
-			forceResetCharacter(char)
-			task.wait(6)
-			if isUnloaded or role ~= "alt" or not isAutoPressROnZeroHp then return end
-			pressKeyR()
-			task.wait(1.5)
 			if not isUnloaded and role == "alt" and isAutoPressROnZeroHp then
 				respawnMovePending = false
 				goUpToPlatform()
@@ -1205,14 +1156,13 @@ attachHp97Watcher = function(char)
 	if isUnloaded then return end
 
 	local firedForThisChar = false
-	print("[Alt HP97] Watching HP <= 97 on:", targetChar and targetChar.Name or "none", "Health:", hum and hum.Health or "nil")
 
 	local function checkHp(hp)
 		if isUnloaded or role ~= "alt" or not isAutoReset97 then return end
-		if firedForThisChar or autoResetBusy then return end
+		if firedForThisChar or lowResetBusy then return end
 		if typeof(hp) == "number" and hp > 0 and hp <= 97 then
 			firedForThisChar = true
-			triggerAutoReset97Flow(LocalPlayer.Character or targetChar)
+			triggerLowHpResetOnly(LocalPlayer.Character or targetChar)
 		end
 	end
 
@@ -1223,7 +1173,7 @@ attachHp97Watcher = function(char)
 
 	hp97HeartbeatConn = RunService.Heartbeat:Connect(function()
 		if isUnloaded or role ~= "alt" or not isAutoReset97 then return end
-		if firedForThisChar or autoResetBusy then return end
+		if firedForThisChar or lowResetBusy then return end
 		local curChar = LocalPlayer.Character
 		local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
 		if curHum and curHum.Parent and curHum:GetState() ~= Enum.HumanoidStateType.Dead then
@@ -1272,8 +1222,7 @@ local function setLowResetEnabled(enabled)
 		attachHp97Watcher(LocalPlayer.Character)
 	else
 		stopHp97Watcher()
-		reset97CycleToken += 1
-		autoResetBusy = false
+		lowResetBusy = false
 		if refreshReset97ButtonText then refreshReset97ButtonText() end
 	end
 end
@@ -1344,7 +1293,7 @@ local function announceCommandsEN()
 	if role ~= "alt" then return end
 	local lines = {
 		"Commands: re (reset + 6.5s R), tspeed:{num} (save), dspeed:{num} (save), autobase_y (toggle + save), basey:{num} (cruise Y + save), toggle_scan",
-		"More commands: ena_lowreset (HP<=97 reset -> 1s scan HP<=0 -> 6s R -> 1s tween), go (tween to set pos), upd (update), cmd_ta (EN), cmd_tv (VI)"
+		"More commands: ena_lowreset (HP<=97 reset only), go (tween to set pos), upd (update), cmd_ta (EN), cmd_tv (VI)"
 	}
 	for _, line in ipairs(lines) do
 		sendAntiTagChat(line)
@@ -1356,7 +1305,7 @@ local function announceCommandsVI()
 	if role ~= "alt" then return end
 	local lines = {
 		"Lenh: re (reset + 6.5s an R), tspeed:{so} (luu), dspeed:{so} (luu), autobase_y (bat tat + luu), basey:{so} (luu), toggle_scan (bat tat quet)",
-		"Them lenh: ena_lowreset (HP<=97 reset -> 1s quet HP<=0 -> 6s R -> 1s tween), go (bay den vi tri set), upd (update), cmd_ta (TA), cmd_tv (TV)"
+		"Them lenh: ena_lowreset (HP<=97 chi reset), go (bay den vi tri set), upd (update), cmd_ta (TA), cmd_tv (TV)"
 	}
 	for _, line in ipairs(lines) do
 		sendAntiTagChat(line)
@@ -1436,7 +1385,7 @@ local function handleOwnerChatCommand(rawMsg)
 
 	if lower == "$ena_lowreset" then
 		setLowResetEnabled(true)
-		sendAntiTagChat("Low HP reset enabled: HP <= 97 resets, waits 1s scans HP <= 0, waits 6s presses R, waits 1s tweens")
+		sendAntiTagChat("Low HP reset enabled: HP <= 97 resets character")
 		return
 	end
 
@@ -1553,7 +1502,7 @@ local function hookCharacter(char)
 			cancelActiveMove()
 			stopFreeze()
 
-			if role == "alt" and (not isAutoReset97) and (not isAutoPressROnZeroHp) and (not isButtonMode) and isActive and savedOriginCFrame then
+			if role == "alt" and (not isAutoPressROnZeroHp) and (not isButtonMode) and isActive and savedOriginCFrame then
 				respawnMovePending = true
 			end
 		end)
@@ -1566,7 +1515,7 @@ trackConn(LocalPlayer.CharacterAdded:Connect(function(newChar)
 	if isUnloaded then return end
 	hookCharacter(newChar)
 
-	if role == "alt" and (not isAutoReset97) and (not isAutoPressROnZeroHp) and (not isButtonMode) and isActive and respawnMovePending and savedOriginCFrame then
+	if role == "alt" and (not isAutoPressROnZeroHp) and (not isButtonMode) and isActive and respawnMovePending and savedOriginCFrame then
 		respawnMovePending = false
 		local hrp = newChar:WaitForChild("HumanoidRootPart", 10)
 		local hum = newChar:WaitForChild("Humanoid", 10)
@@ -1597,8 +1546,8 @@ local function unloadScript()
 	isAutoPressROnZeroHp = false
 	isKillFarm = false
 	killFarmThread = nil
-	reset97CycleToken += 1
-	autoResetBusy = false
+	manualResetBusy = false
+	lowResetBusy = false
 	zeroHpPressBusy = false
 	respawnMovePending = false
 	cachedRayParams = nil
@@ -2002,15 +1951,15 @@ local function buildGui()
 			end
 		end
 
-		local reset97Btn = createButton(frame, "AutoReset97Button", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 158), Color3.fromRGB(40, 43, 52), "[ ] HP<=97 Reset -> 1s -> HP<=0 -> 6s R -> 1s", Enum.Font.GothamSemibold, 9)
+		local reset97Btn = createButton(frame, "AutoReset97Button", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 158), Color3.fromRGB(40, 43, 52), "[ ] HP<=97 -> Reset", Enum.Font.GothamSemibold, 10)
 
 		refreshReset97ButtonText = function()
 			if isUnloaded or not reset97Btn or not reset97Btn.Parent then return end
 			if isAutoReset97 then
-				reset97Btn.Text = "[✓] HP<=97 Reset -> 1s -> HP<=0 -> 6s R -> 1s"
+				reset97Btn.Text = "[✓] HP<=97 -> Reset"
 				reset97Btn.BackgroundColor3 = Color3.fromRGB(145, 85, 40)
 			else
-				reset97Btn.Text = "[ ] HP<=97 Reset -> 1s -> HP<=0 -> 6s R -> 1s"
+				reset97Btn.Text = "[ ] HP<=97 -> Reset"
 				reset97Btn.BackgroundColor3 = Color3.fromRGB(40, 43, 52)
 			end
 		end

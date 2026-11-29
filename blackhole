@@ -61,6 +61,8 @@ local customSetPoint = nil
 local savedOriginCFrame = nil
 local refreshActionButtonText = nil
 local refreshReset97ButtonText = nil
+local refreshAutoBaseYButtonText = nil
+local refreshAltInputsText = nil
 local setPlatformFeedback = nil
 local activeGui = nil
 local triggerAutoUpdate = nil
@@ -613,12 +615,12 @@ local function tweenSingleSegment(targetPos, myToken, onStepCheck, customSpeed)
 	return true, false
 end
 
-local function climbStraightSegment(targetY, myToken)
+local function climbOrMoveYSegment(targetY, myToken)
 	while not isUnloaded and activeMoveSequence and (moveToken == myToken) do
 		local c = LocalPlayer.Character
 		local r = getHrp(c)
 		if not c or not r then return false end
-		if r.Position.Y >= targetY - 1.5 then return true end
+		if math.abs(r.Position.Y - targetY) <= 1.5 then return true end
 
 		local goalPos = Vector3.new(r.Position.X, targetY, r.Position.Z)
 		if not tweenSingleSegment(goalPos, myToken, nil, TWEEN_SPEED) then
@@ -628,8 +630,12 @@ local function climbStraightSegment(targetY, myToken)
 	return false
 end
 
+local function isCustomBaseYActive()
+	return role == "alt" and autoBaseYEnabled and (tonumber(customBaseY) ~= nil)
+end
+
 local function getComputedSkyGoalY(startY, targetY)
-	if role == "alt" and autoBaseYEnabled and tonumber(customBaseY) then
+	if isCustomBaseYActive() then
 		return tonumber(customBaseY)
 	end
 	return math.max(startY + CLIMB_EXTRA_STUDS, targetY)
@@ -637,6 +643,40 @@ end
 
 local function climbToSkyWithThirdHeightScan(startBaseY, targetY, myToken)
 	local scanThresholdY = startBaseY / 3
+	local useFixedBaseY = isCustomBaseYActive()
+
+	-- Khi dùng Base Y cố định: nếu đang ở trên Base Y thì hạ về Base Y trước, nếu thấp hơn thì đi tới Base Y (quét trên đầu khi vượt startBaseY / 3)
+	if useFixedBaseY then
+		while not isUnloaded and activeMoveSequence and (moveToken == myToken) do
+			local c = LocalPlayer.Character
+			local r = getHrp(c)
+			if not c or not r then return false end
+			if math.abs(r.Position.Y - targetY) <= 1.5 then return true end
+
+			local shouldScanOverhead = (r.Position.Y < targetY) and (r.Position.Y > scanThresholdY)
+			local ok, hitObstacle = tweenSingleSegment(
+				Vector3.new(r.Position.X, targetY, r.Position.Z),
+				myToken,
+				shouldScanOverhead and function(currChar, currRoot)
+					return currRoot.Position.Y > scanThresholdY and hasOverheadObstacleEarly(currChar, currRoot)
+				end or nil,
+				TWEEN_SPEED
+			)
+
+			if ok then return true end
+			if not hitObstacle then return false end
+
+			local cNow = LocalPlayer.Character
+			local rNow = getHrp(cNow)
+			if not cNow or not rNow then return false end
+
+			local dodgePos = findClearHorizontalDodgePos(rNow.Position, DODGE_HORIZONTAL_STUDS, cNow)
+			if not tweenSingleSegment(dodgePos, myToken, nil, DODGE_SPEED) then
+				return false
+			end
+		end
+		return false
+	end
 
 	-- 1. Dưới mốc độ cao (startBaseY / 3): bay thẳng lên, chưa quét vật cản
 	if targetY > scanThresholdY then
@@ -652,7 +692,7 @@ local function climbToSkyWithThirdHeightScan(startBaseY, targetY, myToken)
 			end
 		end
 	else
-		return climbStraightSegment(targetY, myToken)
+		return climbOrMoveYSegment(targetY, myToken)
 	end
 
 	if isUnloaded or not activeMoveSequence or moveToken ~= myToken then return false end
@@ -689,7 +729,7 @@ local function climbToSkyWithThirdHeightScan(startBaseY, targetY, myToken)
 		end
 
 		local nextClimbY = getComputedSkyGoalY(rNow.Position.Y, targetY)
-		if not climbStraightSegment(nextClimbY, myToken) then
+		if not climbOrMoveYSegment(nextClimbY, myToken) then
 			return false
 		end
 	end
@@ -732,8 +772,8 @@ local function moveViaSkyToTarget(targetPos, onComplete)
 		if abortIfDone() then return end
 
 		local curRoot = getHrp(LocalPlayer.Character)
-		local climbY = curRoot and curRoot.Position.Y or skyGoalY
-		local aboveTargetPos = Vector3.new(targetPos.X, climbY, targetPos.Z)
+		local cruiseY = isCustomBaseYActive() and tonumber(customBaseY) or (curRoot and curRoot.Position.Y or skyGoalY)
+		local aboveTargetPos = Vector3.new(targetPos.X, cruiseY, targetPos.Z)
 		if not tweenSingleSegment(aboveTargetPos, myToken, nil, TWEEN_SPEED) then
 			cleanupFail()
 			return
@@ -976,6 +1016,13 @@ local function setLowResetEnabled(enabled)
 	end
 end
 
+local function setAutoBaseYState(enabled)
+	if isUnloaded or role ~= "alt" then return end
+	autoBaseYEnabled = enabled and true or false
+	saveConfig()
+	if refreshAutoBaseYButtonText then refreshAutoBaseYButtonText() end
+end
+
 -- ==========================================
 -- ĐỒNG BỘ ĐIỂM SET & LỆNH CHAT CHO ALT ($re, $tspeed:..., $dspeed:..., $autobase_y, $basey:..., $go, $upd, $ena_lowreset, $cmd_ta, $cmd_tv)
 -- ==========================================
@@ -1000,7 +1047,7 @@ end
 local function announceCommandsEN()
 	if role ~= "alt" then return end
 	local lines = {
-		"Commands: re (reset + 6.5s R), tspeed:{num} (save), dspeed:{num} (save), autobase_y (toggle + save), basey:{num} (set Y + save)",
+		"Commands: re (reset + 6.5s R), tspeed:{num} (save), dspeed:{num} (save), autobase_y (toggle + save), basey:{num} (cruise Y + save)",
 		"More commands: ena_lowreset (HP<=97 reset 7s R 2s tween), go (tween to set plat), upd (update), cmd_ta (EN), cmd_tv (VI)"
 	}
 	for _, line in ipairs(lines) do
@@ -1012,7 +1059,7 @@ end
 local function announceCommandsVI()
 	if role ~= "alt" then return end
 	local lines = {
-		"Lenh: re (reset + 6.5s an R), tspeed:{so} (luu), dspeed:{so} (luu), autobase_y (bat tat + luu), basey:{so} (dat Y + luu)",
+		"Lenh: re (reset + 6.5s an R), tspeed:{so} (luu), dspeed:{so} (luu), autobase_y (bat tat + luu), basey:{so} (do cao bay ngang + luu)",
 		"Them lenh: ena_lowreset (HP<=97 reset 7s R 2s tween), go (bay len diem set), upd (update), cmd_ta (TA), cmd_tv (TV)"
 	}
 	for _, line in ipairs(lines) do
@@ -1038,6 +1085,7 @@ local function handleOwnerChatCommand(rawMsg)
 		if num and num > 0 then
 			TWEEN_SPEED = num
 			saveConfig()
+			if refreshAltInputsText then refreshAltInputsText() end
 			sendAntiTagChat(string.format("Tween speed set to %g and saved", TWEEN_SPEED))
 		else
 			sendAntiTagChat("Invalid tween speed value")
@@ -1051,6 +1099,7 @@ local function handleOwnerChatCommand(rawMsg)
 		if num and num > 0 then
 			DODGE_SPEED = num
 			saveConfig()
+			if refreshAltInputsText then refreshAltInputsText() end
 			sendAntiTagChat(string.format("Dodge speed set to %g and saved", DODGE_SPEED))
 		else
 			sendAntiTagChat("Invalid dodge speed value")
@@ -1059,11 +1108,10 @@ local function handleOwnerChatCommand(rawMsg)
 	end
 
 	if lower == "$autobase_y" then
-		autoBaseYEnabled = not autoBaseYEnabled
-		saveConfig()
+		setAutoBaseYState(not autoBaseYEnabled)
 		if autoBaseYEnabled then
 			local yInfo = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "not set"
-			sendAntiTagChat(string.format("auto_base_y enabled and saved (base_y: %s)", yInfo))
+			sendAntiTagChat(string.format("auto_base_y enabled and saved (cruise Y: %s)", yInfo))
 		else
 			sendAntiTagChat("auto_base_y disabled and saved (using auto climb Y)")
 		end
@@ -1076,7 +1124,8 @@ local function handleOwnerChatCommand(rawMsg)
 		if num then
 			customBaseY = num
 			saveConfig()
-			sendAntiTagChat(string.format("base_y set to %g and saved", customBaseY))
+			if refreshAltInputsText then refreshAltInputsText() end
+			sendAntiTagChat(string.format("base_y cruise height set to %g and saved", customBaseY))
 		else
 			sendAntiTagChat("Invalid base_y value")
 		end
@@ -1238,7 +1287,8 @@ local function unloadScript()
 	local existingGui = playerGui and playerGui:FindFirstChild("SkyPlatformControlGui")
 	if existingGui then pcall(function() existingGui:Destroy() end) end
 
-	customSetPoint, savedOriginCFrame, refreshActionButtonText, refreshReset97ButtonText, setPlatformFeedback = nil, nil, nil, nil, nil
+	customSetPoint, savedOriginCFrame = nil, nil
+	refreshActionButtonText, refreshReset97ButtonText, refreshAutoBaseYButtonText, refreshAltInputsText, setPlatformFeedback = nil, nil, nil, nil, nil
 end
 
 local function fetchNoCacheRaw(url)
@@ -1325,6 +1375,57 @@ local function createButton(parent, name, size, pos, bgColor, text, font, textSi
 	return btn
 end
 
+local function createLabeledNumberRow(parent, name, yPos, labelText, initialText, placeholderText, onCommit)
+	local row = Instance.new("Frame")
+	row.Name = name
+	row.Size = UDim2.new(1, -16, 0, 26)
+	row.Position = UDim2.fromOffset(8, yPos)
+	row.BackgroundColor3 = Color3.fromRGB(36, 39, 48)
+	row.BorderSizePixel = 0
+	row.Parent = parent
+
+	local rowCorner = Instance.new("UICorner")
+	rowCorner.CornerRadius = UDim.new(0, 6)
+	rowCorner.Parent = row
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(0.54, -4, 1, 0)
+	lbl.Position = UDim2.fromOffset(6, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = labelText
+	lbl.TextColor3 = Color3.fromRGB(215, 220, 232)
+	lbl.Font = Enum.Font.GothamSemibold
+	lbl.TextSize = 11
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = row
+
+	local box = Instance.new("TextBox")
+	box.Name = "InputBox"
+	box.Size = UDim2.new(0.44, -4, 0, 20)
+	box.Position = UDim2.new(0.56, 0, 0.5, -10)
+	box.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
+	box.Text = initialText
+	box.PlaceholderText = placeholderText
+	box.PlaceholderColor3 = Color3.fromRGB(130, 136, 152)
+	box.TextColor3 = Color3.fromRGB(255, 235, 165)
+	box.Font = Enum.Font.GothamBold
+	box.TextSize = 11
+	box.ClearTextOnFocus = false
+	box.Parent = row
+
+	local boxCorner = Instance.new("UICorner")
+	boxCorner.CornerRadius = UDim.new(0, 4)
+	boxCorner.Parent = box
+
+	box.FocusLost:Connect(function()
+		if isUnloaded then return end
+		local raw = box.Text:match("^%s*(.-)%s*$") or ""
+		onCommit(raw, box)
+	end)
+
+	return box
+end
+
 local function buildGui()
 	if isUnloaded then return end
 	local playerGui = LocalPlayer:WaitForChild("PlayerGui")
@@ -1340,8 +1441,8 @@ local function buildGui()
 	local isOwner = (role == "owner")
 	local frame = Instance.new("Frame")
 	frame.Name = "MainFrame"
-	frame.Size = UDim2.fromOffset(220, isOwner and 244 or 212)
-	frame.Position = UDim2.new(0.5, -110, 0.2, 0)
+	frame.Size = UDim2.fromOffset(224, isOwner and 244 or 328)
+	frame.Position = UDim2.new(0.5, -112, 0.16, 0)
 	frame.BackgroundColor3 = Color3.fromRGB(28, 30, 36)
 	frame.BorderSizePixel = 0
 	frame.Active = true
@@ -1448,9 +1549,84 @@ local function buildGui()
 			if isUnloaded then return end
 			setLowResetEnabled(not isAutoReset97)
 		end)
+
+		local tweenBox = createLabeledNumberRow(frame, "TweenSpeedRow", 142, "Tween Speed", tostring(TWEEN_SPEED), "200", function(raw, box)
+			local num = tonumber(raw)
+			if num and num > 0 then
+				TWEEN_SPEED = num
+				saveConfig()
+				box.Text = tostring(TWEEN_SPEED)
+			else
+				box.Text = tostring(TWEEN_SPEED)
+			end
+		end)
+
+		local dodgeBox = createLabeledNumberRow(frame, "DodgeSpeedRow", 172, "Dodge Tween", tostring(DODGE_SPEED), "370", function(raw, box)
+			local num = tonumber(raw)
+			if num and num > 0 then
+				DODGE_SPEED = num
+				saveConfig()
+				box.Text = tostring(DODGE_SPEED)
+			else
+				box.Text = tostring(DODGE_SPEED)
+			end
+		end)
+
+		local baseYBox = createLabeledNumberRow(
+			frame,
+			"BaseYRow",
+			202,
+			"Base Y",
+			tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "",
+			"vd: 1000",
+			function(raw, box)
+				if raw == "" then
+					customBaseY = nil
+					saveConfig()
+					box.Text = ""
+					return
+				end
+				local num = tonumber(raw)
+				if num then
+					customBaseY = num
+					saveConfig()
+					box.Text = tostring(customBaseY)
+				else
+					box.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
+				end
+			end
+		)
+
+		local autoBaseYBtn = createButton(frame, "AutoBaseYButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 232), Color3.fromRGB(40, 43, 52), "[ ] Base Y", Enum.Font.GothamSemibold, 12)
+
+		refreshAutoBaseYButtonText = function()
+			if isUnloaded or not autoBaseYBtn or not autoBaseYBtn.Parent then return end
+			if autoBaseYEnabled then
+				autoBaseYBtn.Text = "[✓] Base Y (BẬT)"
+				autoBaseYBtn.BackgroundColor3 = Color3.fromRGB(45, 130, 145)
+			else
+				autoBaseYBtn.Text = "[ ] Base Y (TẮT)"
+				autoBaseYBtn.BackgroundColor3 = Color3.fromRGB(40, 43, 52)
+			end
+		end
+
+		refreshAltInputsText = function()
+			if isUnloaded then return end
+			if tweenBox and tweenBox.Parent then tweenBox.Text = tostring(TWEEN_SPEED) end
+			if dodgeBox and dodgeBox.Parent then dodgeBox.Text = tostring(DODGE_SPEED) end
+			if baseYBox and baseYBox.Parent then
+				baseYBox.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
+			end
+			refreshAutoBaseYButtonText()
+		end
+
+		autoBaseYBtn.MouseButton1Click:Connect(function()
+			if isUnloaded then return end
+			setAutoBaseYState(not autoBaseYEnabled)
+		end)
 	end
 
-	local bottomY = isOwner and 176 or 144
+	local bottomY = isOwner and 176 or 266
 	local updateBtn = createButton(frame, "UpdateButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, bottomY), Color3.fromRGB(35, 115, 165), "UPDATE", Enum.Font.GothamBold, 11)
 	updateBtn.TextColor3 = Color3.fromRGB(230, 245, 255)
 	updateBtn.MouseButton1Click:Connect(function()
@@ -1463,6 +1639,7 @@ local function buildGui()
 
 	refreshActionButtonText()
 	refreshReset97ButtonText()
+	refreshAutoBaseYButtonText()
 end
 
 buildGui()

@@ -90,21 +90,42 @@ local attachHp97Watcher = nil
 local attachZeroHpRWatcher = nil
 local syncPlatformPartToPoint = nil
 
-local function canUseFileApi()
-	return typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function"
+local function canWriteFile()
+	return typeof(writefile) == "function"
+end
+
+local function canReadFile()
+	return typeof(readfile) == "function" and typeof(isfile) == "function"
 end
 
 -- ==========================================
 -- LƯU & ĐỌC DANH SÁCH PLATFORM ĐÃ SET CHO OWNER
 -- ==========================================
+local function reindexSavedPoints()
+	for i, item in ipairs(savedPlatformList) do
+		item.label = string.format("Plat #%d", i)
+	end
+	if #savedPlatformList == 0 then
+		selectedListIndex = nil
+		customSetPoint = nil
+	else
+		if not selectedListIndex or selectedListIndex < 1 then
+			selectedListIndex = 1
+		elseif selectedListIndex > #savedPlatformList then
+			selectedListIndex = #savedPlatformList
+		end
+		customSetPoint = savedPlatformList[selectedListIndex].pos
+	end
+end
+
 local function saveOwnerPointsToFile()
-	if role ~= "owner" or not canUseFileApi() then return end
+	if role ~= "owner" or not canWriteFile() then return end
 	pcall(function()
 		local arr = {}
 		for i, item in ipairs(savedPlatformList) do
 			if item and item.pos then
 				table.insert(arr, {
-					label = tostring(item.label or ("Point " .. tostring(i))),
+					label = string.format("Plat #%d", i),
 					x = item.pos.X,
 					y = item.pos.Y,
 					z = item.pos.Z,
@@ -116,7 +137,7 @@ local function saveOwnerPointsToFile()
 end
 
 local function loadOwnerPointsFromFile()
-	if role ~= "owner" or not canUseFileApi() then return end
+	if role ~= "owner" or not canReadFile() then return end
 	local okExists, exists = pcall(isfile, OWNER_PLAT_FILE)
 	if not okExists or not exists then return end
 	local okRead, raw = pcall(readfile, OWNER_PLAT_FILE)
@@ -130,16 +151,13 @@ local function loadOwnerPointsFromFile()
 	for i, entry in ipairs(decoded) do
 		if typeof(entry) == "table" and tonumber(entry.x) and tonumber(entry.y) and tonumber(entry.z) then
 			table.insert(loaded, {
-				label = tostring(entry.label or ("Point " .. tostring(i))),
+				label = string.format("Plat #%d", i),
 				pos = Vector3.new(tonumber(entry.x), tonumber(entry.y), tonumber(entry.z)),
 			})
 		end
 	end
 	savedPlatformList = loaded
-	if #savedPlatformList > 0 then
-		selectedListIndex = 1
-		customSetPoint = savedPlatformList[1].pos
-	end
+	reindexSavedPoints()
 end
 
 loadOwnerPointsFromFile()
@@ -165,7 +183,7 @@ local function loadSavedConfig()
 	local loadedScan = memorySpeedConfig.scanObstacle
 	local loadedSymbol = memorySpeedConfig.altSymbol
 
-	if canUseFileApi() then
+	if canReadFile() then
 		local okExists, exists = pcall(isfile, SETTINGS_FILE)
 		if okExists and exists then
 			local okRead, raw = pcall(readfile, SETTINGS_FILE)
@@ -220,7 +238,7 @@ local function saveConfig()
 	memorySpeedConfig.baseY = customBaseY
 	memorySpeedConfig.scanObstacle = scanObstacleEnabled
 	memorySpeedConfig.altSymbol = altSymbol
-	if canUseFileApi() then
+	if canWriteFile() then
 		pcall(function()
 			local encoded = HttpService:JSONEncode({
 				tweenSpeed = TWEEN_SPEED,
@@ -403,7 +421,6 @@ syncPlatformPartToPoint = function(targetPos)
 	if isUnloaded or typeof(targetPos) ~= "Vector3" then return end
 	local plat = initInitialPlatform()
 	if plat and plat.Parent then
-		-- Đặt mặt trên của platform ngay dưới chân vị trí targetPos
 		local platCenterY = targetPos.Y - (plat.Size.Y / 2) - 3
 		plat.Position = Vector3.new(targetPos.X, platCenterY, targetPos.Z)
 	end
@@ -1223,7 +1240,6 @@ end
 -- ==========================================
 -- GỌI VỊ TRÍ KÈM KÝ HIỆU (OWNER -> ALT)
 -- ==========================================
--- Định dạng gọi: __SP_CALL__:<idx>:<symbol>:<x>,<y>,<z>
 local CALL_PREFIX = "__SP_CALL__:"
 
 local function normalizeSymbol(s)
@@ -1245,7 +1261,6 @@ local function parseCallMessage(msg)
 	}
 end
 
--- Chỉ gửi khi owner bấm nút gọi vị trí kèm ký hiệu
 local function sendSelectedPointWithSymbol(slotIdx, symText)
 	if isUnloaded or role ~= "owner" then return end
 	local entry = savedPlatformList[slotIdx]
@@ -1385,7 +1400,6 @@ local function handleOwnerChatCommand(rawMsg)
 		return
 	end
 
-	-- Kiểm tra lệnh gọi vị trí kèm ký hiệu: ký hiệu sai thì bỏ qua hoàn toàn
 	local callData = parseCallMessage(msg)
 	if callData then
 		local mySymNorm = normalizeSymbol(altSymbol)
@@ -1426,16 +1440,29 @@ local function setPointOnly()
 	if isUnloaded or role ~= "owner" then return end
 	local char = LocalPlayer.Character
 	if not isAliveChar(char) then return end
-	local pos = getHrp(char).Position
+	local hrp = getHrp(char)
+	if not hrp then return end
+	local pos = hrp.Position
 
-	local idx = #savedPlatformList + 1
 	table.insert(savedPlatformList, {
-		label = string.format("Plat #%d", idx),
+		label = string.format("Plat #%d", #savedPlatformList + 1),
 		pos = pos,
 	})
-	selectedListIndex = idx
+	selectedListIndex = #savedPlatformList
 	customSetPoint = pos
 
+	reindexSavedPoints()
+	saveOwnerPointsToFile()
+	if rebuildSavedListUI then rebuildSavedListUI() end
+end
+
+-- Xóa vị trí đang chọn trong list
+local function deleteSelectedPoint()
+	if isUnloaded or role ~= "owner" then return end
+	if not selectedListIndex or not savedPlatformList[selectedListIndex] then return end
+
+	table.remove(savedPlatformList, selectedListIndex)
+	reindexSavedPoints()
 	saveOwnerPointsToFile()
 	if rebuildSavedListUI then rebuildSavedListUI() end
 end
@@ -1684,8 +1711,8 @@ local function buildGui()
 	local isOwner = (role == "owner")
 	local frame = Instance.new("Frame")
 	frame.Name = "MainFrame"
-	frame.Size = UDim2.fromOffset(isOwner and 268 or 224, isOwner and 454 or 442)
-	frame.Position = UDim2.new(0.5, isOwner and -134 or -112, 0.06, 0)
+	frame.Size = UDim2.fromOffset(isOwner and 268 or 224, isOwner and 484 or 442)
+	frame.Position = UDim2.new(0.5, isOwner and -134 or -112, 0.05, 0)
 	frame.BackgroundColor3 = Color3.fromRGB(28, 30, 36)
 	frame.BorderSizePixel = 0
 	frame.Active = true
@@ -1749,7 +1776,6 @@ local function buildGui()
 	local scanBtn = nil
 
 	if isOwner then
-		-- Nút SET chỉ lưu vào list lặng lẽ (không chat)
 		local setPlatBtn = createButton(frame, "SetPlatformButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 108), Color3.fromRGB(85, 65, 145), "SET PLATFORM (LƯU LIST)", Enum.Font.GothamBold, 11)
 		local setFbToken = 0
 		setPlatBtn.MouseButton1Click:Connect(function()
@@ -1838,7 +1864,6 @@ local function buildGui()
 
 		rebuildSavedListUI()
 
-		-- Ô TextBox nhập ký hiệu ngay bên dưới list
 		local symbolCallBox = createLabeledNumberRow(
 			frame,
 			"CallSymbolRow",
@@ -1852,7 +1877,6 @@ local function buildGui()
 			end
 		)
 
-		-- Nút gọi vị trí kèm ký hiệu ngay bên dưới ô ký hiệu
 		local callBtn = createButton(frame, "CallPointButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 336), Color3.fromRGB(35, 145, 110), "GỌI VỊ TRÍ + KÝ HIỆU", Enum.Font.GothamBold, 11)
 		callBtn.MouseButton1Click:Connect(function()
 			if isUnloaded then return end
@@ -1865,6 +1889,12 @@ local function buildGui()
 			customSetPoint = chosen.pos
 			syncPlatformPartToPoint(chosen.pos)
 			sendSelectedPointWithSymbol(selectedListIndex, rawSym)
+		end)
+
+		local deleteBtn = createButton(frame, "DeletePointButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 368), Color3.fromRGB(145, 45, 55), "XÓA VỊ TRÍ ĐANG CHỌN", Enum.Font.GothamBold, 11)
+		deleteBtn.MouseButton1Click:Connect(function()
+			if isUnloaded then return end
+			deleteSelectedPoint()
 		end)
 	else
 		local symbolBox = createLabeledNumberRow(
@@ -2044,7 +2074,7 @@ local function buildGui()
 		setScanObstacleState(not scanObstacleEnabled)
 	end)
 
-	local bottomY = isOwner and 372 or 380
+	local bottomY = isOwner and 402 or 380
 	local updateBtn = createButton(frame, "UpdateButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, bottomY), Color3.fromRGB(35, 115, 165), "UPDATE", Enum.Font.GothamBold, 11)
 	updateBtn.TextColor3 = Color3.fromRGB(230, 245, 255)
 	updateBtn.MouseButton1Click:Connect(function()

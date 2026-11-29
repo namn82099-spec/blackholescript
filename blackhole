@@ -1071,6 +1071,7 @@ local function triggerAutoReset97Flow(char)
 	autoResetBusy = true
 	reset97CycleToken += 1
 	local myCycle = reset97CycleToken
+	print("[Alt HP97] Triggered reset flow")
 
 	task.spawn(function()
 		pcall(function()
@@ -1118,7 +1119,6 @@ local function triggerAutoReset97Flow(char)
 				return
 			end
 
-			-- Đợi nhân vật hồi sinh xong để tween lên vị trí không bị trượt
 			local readyElapsed = 0
 			while not isUnloaded and role == "alt" and isAutoReset97 and reset97CycleToken == myCycle do
 				local c = LocalPlayer.Character
@@ -1165,17 +1165,47 @@ local function stopHp97Watcher()
 	if hp97HeartbeatConn then hp97HeartbeatConn:Disconnect(); hp97HeartbeatConn = nil end
 end
 
+local function getFallbackHpIfHumanoidUnchanged(char, hum)
+	if not char or not hum or hum.Health < hum.MaxHealth - 0.5 then
+		return nil
+	end
+	local function scanContainer(container)
+		if not container then return nil end
+		for k, v in pairs(container:GetAttributes()) do
+			if typeof(v) == "number" then
+				local lk = string.lower(tostring(k))
+				if (lk == "hp" or lk == "health" or string.find(lk, "currhealth", 1, true) or string.find(lk, "currhp", 1, true))
+					and not string.find(lk, "max", 1, true)
+					and v > 0 and v <= 97 then
+					return v
+				end
+			end
+		end
+		for _, child in ipairs(container:GetDescendants()) do
+			if child:IsA("NumberValue") or child:IsA("IntValue") then
+				local ln = string.lower(child.Name)
+				if (ln == "hp" or ln == "health" or string.find(ln, "currhealth", 1, true) or string.find(ln, "currhp", 1, true))
+					and not string.find(ln, "max", 1, true)
+					and child.Value > 0 and child.Value <= 97 then
+					return child.Value
+				end
+			end
+		end
+		return nil
+	end
+	return scanContainer(char) or scanContainer(LocalPlayer)
+end
+
 attachHp97Watcher = function(char)
 	stopHp97Watcher()
 	if isUnloaded or role ~= "alt" or not isAutoReset97 then return end
 
 	local targetChar = char or LocalPlayer.Character
-	if not targetChar then return end
-
-	local hum = targetChar:FindFirstChildOfClass("Humanoid") or targetChar:WaitForChild("Humanoid", 5)
+	local hum = targetChar and (targetChar:FindFirstChildOfClass("Humanoid") or targetChar:WaitForChild("Humanoid", 5))
 	if isUnloaded then return end
 
 	local firedForThisChar = false
+	print("[Alt HP97] Watching HP <= 97 on:", targetChar and targetChar.Name or "none", "Health:", hum and hum.Health or "nil")
 
 	local function checkHp(hp)
 		if isUnloaded or role ~= "alt" or not isAutoReset97 then return end
@@ -1197,7 +1227,14 @@ attachHp97Watcher = function(char)
 		local curChar = LocalPlayer.Character
 		local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
 		if curHum and curHum.Parent and curHum:GetState() ~= Enum.HumanoidStateType.Dead then
-			checkHp(curHum.Health)
+			if curHum.Health > 0 and curHum.Health <= 97 then
+				checkHp(curHum.Health)
+			else
+				local altHp = getFallbackHpIfHumanoidUnchanged(curChar, curHum)
+				if altHp then
+					checkHp(altHp)
+				end
+			end
 		end
 	end)
 end

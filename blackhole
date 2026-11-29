@@ -4,6 +4,7 @@
 local OwnerName = "tinhtrungcovij"
 local SCRIPT_RAW_URL = "https://raw.githubusercontent.com/namn82099-spec/blackholescript/refs/heads/main/blackhole"
 local SETTINGS_FILE = "SkyPlatform_SpeedConfig.json"
+local OWNER_PLAT_FILE = "SkyPlatform_OwnerList.json"
 
 local FIXED_PLATFORM_POS = Vector3.new(0, 1000, 0)
 local PLATFORM_SIZE = Vector3.new(200, 2, 200)
@@ -64,7 +65,14 @@ local function trackConn(conn)
 	return conn
 end
 
+local altSymbol = ""
 local customSetPoint = nil
+local assignedSlotIndex = nil
+local ownerPlatformSlots = {
+	{ name = "Plat 1", pos = nil, altNames = "A1" },
+	{ name = "Plat 2", pos = nil, altNames = "A2" },
+}
+
 local savedOriginCFrame = nil
 local refreshActionButtonText = nil
 local refreshReset97ButtonText = nil
@@ -72,14 +80,74 @@ local refreshZeroHpRButtonText = nil
 local refreshAutoBaseYButtonText = nil
 local refreshScanButtonText = nil
 local refreshAltInputsText = nil
+local refreshAltAssignedLabel = nil
+local rebuildOwnerPlatListUI = nil
 local setPlatformFeedback = nil
 local activeGui = nil
 local triggerAutoUpdate = nil
 local attachHp97Watcher = nil
 local attachZeroHpRWatcher = nil
+local reevaluateAltAssignment = nil
+
+local function canUseFileApi()
+	return typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function"
+end
 
 -- ==========================================
--- LƯU & ĐỌC CẤU HÌNH CHO ALT (SPEEDS + AUTO_BASE_Y + BASE_Y + SCAN)
+-- LƯU & ĐỌC PLATFORM LIST CHO OWNER
+-- ==========================================
+local function saveOwnerPlatformList()
+	if role ~= "owner" or not canUseFileApi() then return end
+	pcall(function()
+		local serialized = {}
+		for i, slot in ipairs(ownerPlatformSlots) do
+			serialized[i] = {
+				name = slot.name or ("Plat " .. tostring(i)),
+				pos = slot.pos and { x = slot.pos.X, y = slot.pos.Y, z = slot.pos.Z } or nil,
+				altNames = tostring(slot.altNames or ""),
+			}
+		end
+		writefile(OWNER_PLAT_FILE, HttpService:JSONEncode(serialized))
+	end)
+end
+
+local function loadOwnerPlatformList()
+	if role ~= "owner" or not canUseFileApi() then return end
+	local okExists, exists = pcall(isfile, OWNER_PLAT_FILE)
+	if not okExists or not exists then return end
+	local okRead, raw = pcall(readfile, OWNER_PLAT_FILE)
+	if not okRead or typeof(raw) ~= "string" or #raw == 0 then return end
+	local okDecode, data = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if not okDecode or typeof(data) ~= "table" or #data == 0 then return end
+
+	local loaded = {}
+	for i, item in ipairs(data) do
+		if typeof(item) == "table" then
+			local p = nil
+			if typeof(item.pos) == "table" and tonumber(item.pos.x) and tonumber(item.pos.y) and tonumber(item.pos.z) then
+				p = Vector3.new(tonumber(item.pos.x), tonumber(item.pos.y), tonumber(item.pos.z))
+			end
+			table.insert(loaded, {
+				name = tostring(item.name or ("Plat " .. tostring(i))),
+				pos = p,
+				altNames = tostring(item.altNames or ""),
+			})
+		end
+	end
+	if #loaded > 0 then
+		ownerPlatformSlots = loaded
+		if ownerPlatformSlots[1] and ownerPlatformSlots[1].pos then
+			customSetPoint = ownerPlatformSlots[1].pos
+		end
+	end
+end
+
+loadOwnerPlatformList()
+
+-- ==========================================
+-- LƯU & ĐỌC CẤU HÌNH CHO ALT (SPEEDS + AUTO_BASE_Y + BASE_Y + SCAN + SYMBOL)
 -- ==========================================
 local memorySpeedConfig = {
 	tweenSpeed = TWEEN_SPEED,
@@ -87,11 +155,8 @@ local memorySpeedConfig = {
 	autoBaseY = false,
 	baseY = nil,
 	scanObstacle = true,
+	altSymbol = "",
 }
-
-local function canUseFileApi()
-	return typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function"
-end
 
 local function loadSavedConfig()
 	if role ~= "alt" then return end
@@ -100,6 +165,7 @@ local function loadSavedConfig()
 	local loadedAutoBaseY = memorySpeedConfig.autoBaseY
 	local loadedBaseY = memorySpeedConfig.baseY
 	local loadedScan = memorySpeedConfig.scanObstacle
+	local loadedSymbol = memorySpeedConfig.altSymbol
 
 	if canUseFileApi() then
 		local okExists, exists = pcall(isfile, SETTINGS_FILE)
@@ -125,6 +191,9 @@ local function loadSavedConfig()
 					if typeof(data.scanObstacle) == "boolean" then
 						loadedScan = data.scanObstacle
 					end
+					if typeof(data.altSymbol) == "string" then
+						loadedSymbol = data.altSymbol
+					end
 				end
 			end
 		end
@@ -135,12 +204,14 @@ local function loadSavedConfig()
 	autoBaseYEnabled = loadedAutoBaseY
 	customBaseY = loadedBaseY
 	scanObstacleEnabled = loadedScan
+	altSymbol = loadedSymbol
 
 	memorySpeedConfig.tweenSpeed = TWEEN_SPEED
 	memorySpeedConfig.dodgeSpeed = DODGE_SPEED
 	memorySpeedConfig.autoBaseY = autoBaseYEnabled
 	memorySpeedConfig.baseY = customBaseY
 	memorySpeedConfig.scanObstacle = scanObstacleEnabled
+	memorySpeedConfig.altSymbol = altSymbol
 end
 
 local function saveConfig()
@@ -150,6 +221,7 @@ local function saveConfig()
 	memorySpeedConfig.autoBaseY = autoBaseYEnabled
 	memorySpeedConfig.baseY = customBaseY
 	memorySpeedConfig.scanObstacle = scanObstacleEnabled
+	memorySpeedConfig.altSymbol = altSymbol
 	if canUseFileApi() then
 		pcall(function()
 			local encoded = HttpService:JSONEncode({
@@ -158,6 +230,7 @@ local function saveConfig()
 				autoBaseY = autoBaseYEnabled,
 				baseY = customBaseY,
 				scanObstacle = scanObstacleEnabled,
+				altSymbol = altSymbol,
 			})
 			writefile(SETTINGS_FILE, encoded)
 		end)
@@ -398,7 +471,7 @@ local function startFreezeAtCurrentSpot(hrp, overridePos)
 end
 
 -- ==========================================
--- QUÉT TRÊN ĐẦU (SAU KHI RỜI MẶT ĐẤT & VƯỢT MỐC) & TÌM HƯỚNG NGANG HƯỚNG VỀ ĐÍCH
+-- QUÉT TRÊN ĐẦU & TÌM HƯỚNG NGANG HƯỚNG VỀ ĐÍCH
 -- ==========================================
 local cachedRayParams = nil
 local cachedRayChar = nil
@@ -504,7 +577,7 @@ local function findClearHorizontalDodgePos(currentPos, dist, char, goalPos)
 end
 
 -- ==========================================
--- DI CHUYỂN BẰNG TWEEN CHIA NẤC NHỎ (GIẢM LỆCH DELTA ANTI-CHEAT)
+-- DI CHUYỂN BẰNG TWEEN CHIA NẤC NHỎ
 -- ==========================================
 local function cancelActiveMove()
 	moveToken += 1
@@ -724,7 +797,6 @@ local function climbToSkyWithThirdHeightScan(startBaseY, targetY, finalTargetPos
 		return climbOrMoveYSegment(targetY, myToken)
 	end
 
-	-- 1. Dưới vùng an toàn khỏi mặt đất (minScanY): bay thẳng lên, chưa quét vật cản
 	if targetY > minScanY then
 		while not isUnloaded and activeMoveSequence and (moveToken == myToken) do
 			local c = LocalPlayer.Character
@@ -743,7 +815,6 @@ local function climbToSkyWithThirdHeightScan(startBaseY, targetY, finalTargetPos
 
 	if isUnloaded or not activeMoveSequence or moveToken ~= myToken then return false end
 
-	-- 2. Khi đã bay lên khỏi mặt đất (currY > minScanY): quét trên đầu và né có định hướng về đích
 	local dodgeCount = 0
 	while not isUnloaded and activeMoveSequence and (moveToken == myToken) do
 		local c = LocalPlayer.Character
@@ -850,13 +921,16 @@ local function getTargetStandPos()
 	if customSetPoint then
 		return customSetPoint
 	end
+	if role == "owner" and ownerPlatformSlots[1] and ownerPlatformSlots[1].pos then
+		return ownerPlatformSlots[1].pos
+	end
 	local plat = initInitialPlatform()
 	local topY = plat and (plat.Position.Y + (plat.Size.Y / 2) + 3.2) or FIXED_PLATFORM_POS.Y
 	return Vector3.new(plat and plat.Position.X or FIXED_PLATFORM_POS.X, topY, plat and plat.Position.Z or FIXED_PLATFORM_POS.Z)
 end
 
 -- ==========================================
--- KILL FARM (OWNER): BAY NÉ VẬT CẢN -> FREEZE -> M1 CHUỘT ẢO (KHÔNG ĐỤNG CHUỘT THẬT)
+-- KILL FARM (OWNER): BAY NÉ VẬT CẢN -> FREEZE -> KÍCH HOẠT TOOL/SKILL ẢO
 -- ==========================================
 local function stopKillFarm(unfreeze)
 	isKillFarm = false
@@ -880,34 +954,12 @@ local function fireVirtualM1()
 	local char = LocalPlayer.Character
 	if not isAliveChar(char) then return end
 
-	local activatedTool = false
 	for _, item in ipairs(char:GetChildren()) do
 		if item:IsA("Tool") then
-			activatedTool = true
 			pcall(function()
 				item:Activate()
 			end)
 		end
-	end
-
-	pcall(function()
-		local mouse = LocalPlayer:GetMouse()
-		if mouse then
-			if typeof(mouse.Button1Down) == "Instance" or (mouse.Button1Down and mouse.Button1Down.Fire) then
-				pcall(function() mouse.Button1Down:Fire() end)
-				task.wait(0.01)
-				pcall(function() mouse.Button1Up:Fire() end)
-			end
-		end
-	end)
-
-	if not activatedTool then
-		pcall(function()
-			local hum = char:FindFirstChildOfClass("Humanoid")
-			if hum then
-				hum:UnequipTools()
-			end
-		end)
 	end
 end
 
@@ -984,7 +1036,7 @@ local function goBackToOrigin()
 end
 
 -- ==========================================
--- RESET & ẤN R (CHỈ ALT: 6.5S CHO LỆNH $re, 7S CHO AUTO RESET HP <= 97, HP=0 -> RESET -> 6S ẤN R -> 1.5S LÊN PLATFORM)
+-- RESET & ẤN R (CHỈ ALT)
 -- ==========================================
 local function pressKeyR()
 	if isUnloaded then return end
@@ -1160,9 +1212,11 @@ local function setScanObstacleState(enabled)
 end
 
 -- ==========================================
--- ĐỒNG BỘ ĐIỂM SET & LỆNH CHAT CHO ALT ($re, $tspeed:..., $dspeed:..., $autobase_y, $basey:..., $toggle_scan, $go, $upd, $ena_lowreset, $cmd_ta, $cmd_tv)
+-- ĐỒNG BỘ ĐIỂM SET, KÍ HIỆU / TAG & LỆNH CHAT CHO ALT
 -- ==========================================
 local SYNC_PREFIX = "__SKYPLAT_POINT__:"
+local SYNC_SLOT_PREFIX = "__SKYPLAT_SLOT__:"
+local knownSlotSyncs = {}
 
 local function parseSyncMessage(msg)
 	if typeof(msg) ~= "string" then return nil end
@@ -1174,10 +1228,89 @@ local function parseSyncMessage(msg)
 	return (nx and ny and nz) and Vector3.new(nx, ny, nz) or nil
 end
 
+local function altIdentifierMatchesLocalPlayer(rawAltList)
+	if typeof(rawAltList) ~= "string" or rawAltList == "" then return false end
+	local myName = string.lower(LocalPlayer.Name)
+	local myDisplay = string.lower(LocalPlayer.DisplayName)
+	local myTag = string.lower((altSymbol or ""):match("^%s*(.-)%s*$") or "")
+
+	for token in string.gmatch(rawAltList, "[^,;|]+") do
+		local trimmed = string.lower(token:match("^%s*(.-)%s*$") or "")
+		if trimmed ~= "" then
+			if trimmed == myName or trimmed == myDisplay or (myTag ~= "" and trimmed == myTag) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+reevaluateAltAssignment = function()
+	if role ~= "alt" then return end
+	local matchedIdx = nil
+	local matchedPos = nil
+
+	for slotIdx, data in pairs(knownSlotSyncs) do
+		if typeof(data) == "table" and altIdentifierMatchesLocalPlayer(data.altNames) then
+			if not matchedIdx or slotIdx < matchedIdx then
+				matchedIdx = slotIdx
+				matchedPos = data.pos
+			end
+		end
+	end
+
+	assignedSlotIndex = matchedIdx
+	if matchedPos then
+		customSetPoint = matchedPos
+	end
+	if refreshAltAssignedLabel then refreshAltAssignedLabel() end
+end
+
+local function parseSlotSyncMessage(msg)
+	if typeof(msg) ~= "string" then return nil end
+	local idx = string.find(msg, SYNC_SLOT_PREFIX, 1, true)
+	if not idx then return nil end
+	local body = string.sub(msg, idx + #SYNC_SLOT_PREFIX)
+	local slotStr, xStr, yStr, zStr, altListStr = string.match(body, "^(%d+)|([^|]*)|([^|]*)|([^|]*)|(.*)$")
+	local slotIdx = tonumber(slotStr)
+	if not slotIdx then return nil end
+	local nx, ny, nz = tonumber(xStr), tonumber(yStr), tonumber(zStr)
+	local vec3 = (nx and ny and nz) and Vector3.new(nx, ny, nz) or nil
+	return {
+		slotIdx = slotIdx,
+		pos = vec3,
+		altNames = altListStr or "",
+	}
+end
+
 local function sendSyncChat(vec3)
 	if isUnloaded or role ~= "owner" then return end
 	local payload = string.format("%s%.2f,%.2f,%.2f", SYNC_PREFIX, vec3.X, vec3.Y, vec3.Z)
 	sendRawChat(payload)
+end
+
+local function sendSlotSyncChat(slotIdx)
+	if isUnloaded or role ~= "owner" then return end
+	local slot = ownerPlatformSlots[slotIdx]
+	if not slot then return end
+	local p = slot.pos
+	local xStr = p and string.format("%.2f", p.X) or ""
+	local yStr = p and string.format("%.2f", p.Y) or ""
+	local zStr = p and string.format("%.2f", p.Z) or ""
+	local cleanAlts = tostring(slot.altNames or ""):gsub("|", ",")
+	local payload = string.format("%s%d|%s|%s|%s|%s", SYNC_SLOT_PREFIX, slotIdx, xStr, yStr, zStr, cleanAlts)
+	sendRawChat(payload)
+end
+
+local function syncAllOwnerSlots()
+	if isUnloaded or role ~= "owner" then return end
+	task.spawn(function()
+		for i = 1, #ownerPlatformSlots do
+			if isUnloaded then return end
+			sendSlotSyncChat(i)
+			task.wait(0.22)
+		end
+	end)
 end
 
 local function announceCommandsEN()
@@ -1268,6 +1401,16 @@ local function handleOwnerChatCommand(rawMsg)
 		return
 	end
 
+	local symStr = msg:match("^%$[Tt][Aa][Gg]%s*:?%s*(.+)$")
+	if symStr then
+		altSymbol = (symStr:match("^%s*(.-)%s*$") or ""):gsub("|", ",")
+		saveConfig()
+		if refreshAltInputsText then refreshAltInputsText() end
+		reevaluateAltAssignment()
+		sendAntiTagChat(string.format("Alt tag set to %s", altSymbol ~= "" and altSymbol or "none"))
+		return
+	end
+
 	if lower == "$toggle_scan" then
 		setScanObstacleState(not scanObstacleEnabled)
 		sendAntiTagChat(scanObstacleEnabled and "Obstacle scan enabled and saved" or "Obstacle scan disabled and saved")
@@ -1310,9 +1453,20 @@ local function handleOwnerChatCommand(rawMsg)
 		return
 	end
 
+	local slotData = parseSlotSyncMessage(msg)
+	if slotData then
+		knownSlotSyncs[slotData.slotIdx] = {
+			pos = slotData.pos,
+			altNames = slotData.altNames,
+		}
+		reevaluateAltAssignment()
+		return
+	end
+
 	local pos = parseSyncMessage(msg)
-	if pos then
+	if pos and not assignedSlotIndex then
 		customSetPoint = pos
+		if refreshAltAssignedLabel then refreshAltAssignedLabel() end
 	end
 end
 
@@ -1339,9 +1493,35 @@ local function setPointOnly()
 	if isUnloaded or role ~= "owner" then return end
 	local char = LocalPlayer.Character
 	if not isAliveChar(char) then return end
-	customSetPoint = getHrp(char).Position
-	if setPlatformFeedback then setPlatformFeedback(customSetPoint) end
-	sendSyncChat(customSetPoint)
+	local pos = getHrp(char).Position
+	customSetPoint = pos
+	if ownerPlatformSlots[1] then
+		ownerPlatformSlots[1].pos = pos
+		saveOwnerPlatformList()
+		if rebuildOwnerPlatListUI then rebuildOwnerPlatListUI() end
+	end
+	if setPlatformFeedback then setPlatformFeedback(pos) end
+	sendSyncChat(pos)
+	sendSlotSyncChat(1)
+end
+
+local function setOwnerSlotPosition(slotIdx)
+	if isUnloaded or role ~= "owner" then return end
+	local slot = ownerPlatformSlots[slotIdx]
+	if not slot then return end
+	local char = LocalPlayer.Character
+	if not isAliveChar(char) then return end
+	local pos = getHrp(char).Position
+	slot.pos = pos
+	if slotIdx == 1 then
+		customSetPoint = pos
+	end
+	saveOwnerPlatformList()
+	if rebuildOwnerPlatListUI then rebuildOwnerPlatListUI() end
+	sendSlotSyncChat(slotIdx)
+	if slotIdx == 1 and (slot.altNames == nil or slot.altNames == "") then
+		sendSyncChat(pos)
+	end
 end
 
 -- ==========================================
@@ -1410,6 +1590,7 @@ local function unloadScript()
 	respawnMovePending = false
 	cachedRayParams = nil
 	cachedRayChar = nil
+	table.clear(knownSlotSyncs)
 
 	cancelActiveMove()
 	stopFreeze()
@@ -1434,8 +1615,8 @@ local function unloadScript()
 	local existingGui = playerGui and playerGui:FindFirstChild("SkyPlatformControlGui")
 	if existingGui then pcall(function() existingGui:Destroy() end) end
 
-	customSetPoint, savedOriginCFrame = nil, nil
-	refreshActionButtonText, refreshReset97ButtonText, refreshZeroHpRButtonText, refreshAutoBaseYButtonText, refreshScanButtonText, refreshAltInputsText, setPlatformFeedback = nil, nil, nil, nil, nil, nil, nil
+	customSetPoint, assignedSlotIndex, savedOriginCFrame = nil, nil, nil
+	refreshActionButtonText, refreshReset97ButtonText, refreshZeroHpRButtonText, refreshAutoBaseYButtonText, refreshScanButtonText, refreshAltInputsText, refreshAltAssignedLabel, rebuildOwnerPlatListUI, setPlatformFeedback = nil, nil, nil, nil, nil, nil, nil, nil, nil
 end
 
 local function fetchNoCacheRaw(url)
@@ -1588,8 +1769,8 @@ local function buildGui()
 	local isOwner = (role == "owner")
 	local frame = Instance.new("Frame")
 	frame.Name = "MainFrame"
-	frame.Size = UDim2.fromOffset(224, isOwner and 276 or 392)
-	frame.Position = UDim2.new(0.5, -112, 0.12, 0)
+	frame.Size = UDim2.fromOffset(isOwner and 262 or 224, isOwner and 426 or 442)
+	frame.Position = UDim2.new(0.5, isOwner and -131 or -112, 0.08, 0)
 	frame.BackgroundColor3 = Color3.fromRGB(28, 30, 36)
 	frame.BorderSizePixel = 0
 	frame.Active = true
@@ -1653,18 +1834,18 @@ local function buildGui()
 	local scanBtn = nil
 
 	if isOwner then
-		local setPlatBtn = createButton(frame, "SetPlatformButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 108), Color3.fromRGB(85, 65, 145), "SET PLATFORM", Enum.Font.GothamBold, 11)
+		local setPlatBtn = createButton(frame, "SetPlatformButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 108), Color3.fromRGB(85, 65, 145), "SET PLATFORM (PLAT 1)", Enum.Font.GothamBold, 11)
 		local feedbackToken = 0
 
 		setPlatformFeedback = function(vec3)
 			if isUnloaded then return end
 			feedbackToken += 1
 			local myFb = feedbackToken
-			setPlatBtn.Text = string.format("SET: %d, %d, %d", math.round(vec3.X), math.round(vec3.Y), math.round(vec3.Z))
+			setPlatBtn.Text = string.format("SET P1: %d, %d, %d", math.round(vec3.X), math.round(vec3.Y), math.round(vec3.Z))
 			setPlatBtn.BackgroundColor3 = Color3.fromRGB(45, 155, 95)
 			task.delay(1.5, function()
 				if not isUnloaded and feedbackToken == myFb and setPlatBtn and setPlatBtn.Parent then
-					setPlatBtn.Text = "SET PLATFORM"
+					setPlatBtn.Text = "SET PLATFORM (PLAT 1)"
 					setPlatBtn.BackgroundColor3 = Color3.fromRGB(85, 65, 145)
 				end
 			end)
@@ -1682,8 +1863,197 @@ local function buildGui()
 		end)
 
 		scanBtn = createButton(frame, "ScanToggleButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 176), Color3.fromRGB(45, 130, 145), "[✓] Quét vật cản: BẬT", Enum.Font.GothamSemibold, 11)
+
+		local listHeader = Instance.new("Frame")
+		listHeader.Name = "PlatListHeader"
+		listHeader.Size = UDim2.new(1, -16, 0, 22)
+		listHeader.Position = UDim2.fromOffset(8, 210)
+		listHeader.BackgroundTransparency = 1
+		listHeader.Parent = frame
+
+		local listTitle = Instance.new("TextLabel")
+		listTitle.Size = UDim2.new(1, -54, 1, 0)
+		listTitle.Position = UDim2.fromOffset(0, 0)
+		listTitle.BackgroundTransparency = 1
+		listTitle.Text = "Platform List (Ký hiệu / Alt)"
+		listTitle.TextColor3 = Color3.fromRGB(160, 215, 255)
+		listTitle.Font = Enum.Font.GothamBold
+		listTitle.TextSize = 11
+		listTitle.TextXAlignment = Enum.TextXAlignment.Left
+		listTitle.Parent = listHeader
+
+		local addSlotBtn = createButton(listHeader, "AddPlatSlotBtn", UDim2.fromOffset(22, 20), UDim2.new(1, -48, 0, 1), Color3.fromRGB(45, 145, 90), "+", Enum.Font.GothamBold, 13)
+		local removeSlotBtn = createButton(listHeader, "RemovePlatSlotBtn", UDim2.fromOffset(22, 20), UDim2.new(1, -22, 0, 1), Color3.fromRGB(145, 55, 65), "-", Enum.Font.GothamBold, 13)
+
+		local platScroll = Instance.new("ScrollingFrame")
+		platScroll.Name = "PlatListScroll"
+		platScroll.Size = UDim2.new(1, -16, 0, 118)
+		platScroll.Position = UDim2.fromOffset(8, 234)
+		platScroll.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
+		platScroll.BorderSizePixel = 0
+		platScroll.ScrollBarThickness = 4
+		platScroll.CanvasSize = UDim2.fromOffset(0, 0)
+		platScroll.Parent = frame
+
+		local scrollCorner = Instance.new("UICorner")
+		scrollCorner.CornerRadius = UDim.new(0, 6)
+		scrollCorner.Parent = platScroll
+
+		rebuildOwnerPlatListUI = function()
+			if isUnloaded or not platScroll or not platScroll.Parent then return end
+			for _, child in ipairs(platScroll:GetChildren()) do
+				if child:IsA("Frame") then
+					child:Destroy()
+				end
+			end
+
+			local rowHeight = 46
+			local gap = 4
+			for idx, slot in ipairs(ownerPlatformSlots) do
+				local row = Instance.new("Frame")
+				row.Name = "PlatSlotRow_" .. tostring(idx)
+				row.Size = UDim2.new(1, -8, 0, rowHeight)
+				row.Position = UDim2.fromOffset(4, 4 + (idx - 1) * (rowHeight + gap))
+				row.BackgroundColor3 = Color3.fromRGB(35, 38, 47)
+				row.BorderSizePixel = 0
+				row.Parent = platScroll
+
+				local rCorner = Instance.new("UICorner")
+				rCorner.CornerRadius = UDim.new(0, 5)
+				rCorner.Parent = row
+
+				local posText = slot.pos and string.format("%d, %d, %d", math.round(slot.pos.X), math.round(slot.pos.Y), math.round(slot.pos.Z)) or "Chưa set"
+				local infoLbl = Instance.new("TextLabel")
+				infoLbl.Size = UDim2.new(1, -56, 0, 18)
+				infoLbl.Position = UDim2.fromOffset(6, 2)
+				infoLbl.BackgroundTransparency = 1
+				infoLbl.Text = string.format("P%d: %s", idx, posText)
+				infoLbl.TextColor3 = slot.pos and Color3.fromRGB(150, 235, 175) or Color3.fromRGB(175, 180, 195)
+				infoLbl.Font = Enum.Font.GothamBold
+				infoLbl.TextSize = 10
+				infoLbl.TextXAlignment = Enum.TextXAlignment.Left
+				infoLbl.Parent = row
+
+				local setSlotBtn = createButton(row, "SetBtn", UDim2.fromOffset(44, 18), UDim2.new(1, -48, 0, 2), Color3.fromRGB(80, 65, 145), "SET", Enum.Font.GothamBold, 10)
+				setSlotBtn.MouseButton1Click:Connect(function()
+					setOwnerSlotPosition(idx)
+				end)
+
+				local altLbl = Instance.new("TextLabel")
+				altLbl.Size = UDim2.fromOffset(32, 20)
+				altLbl.Position = UDim2.fromOffset(6, 22)
+				altLbl.BackgroundTransparency = 1
+				altLbl.Text = "Ký/Alt:"
+				altLbl.TextColor3 = Color3.fromRGB(255, 210, 120)
+				altLbl.Font = Enum.Font.GothamSemibold
+				altLbl.TextSize = 9
+				altLbl.TextXAlignment = Enum.TextXAlignment.Left
+				altLbl.Parent = row
+
+				local altBox = Instance.new("TextBox")
+				altBox.Name = "AltNameBox"
+				altBox.Size = UDim2.new(1, -44, 0, 20)
+				altBox.Position = UDim2.fromOffset(38, 22)
+				altBox.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
+				altBox.Text = tostring(slot.altNames or "")
+				altBox.PlaceholderText = "vd: A1 hoặc tên alt..."
+				altBox.PlaceholderColor3 = Color3.fromRGB(115, 120, 135)
+				altBox.TextColor3 = Color3.fromRGB(240, 244, 255)
+				altBox.Font = Enum.Font.GothamSemibold
+				altBox.TextSize = 10
+				altBox.TextXAlignment = Enum.TextXAlignment.Left
+				altBox.ClearTextOnFocus = false
+				altBox.Parent = row
+
+				local bCorner = Instance.new("UICorner")
+				bCorner.CornerRadius = UDim.new(0, 4)
+				bCorner.Parent = altBox
+
+				altBox.FocusLost:Connect(function()
+					if isUnloaded then return end
+					local clean = (altBox.Text:match("^%s*(.-)%s*$") or ""):gsub("|", ",")
+					slot.altNames = clean
+					altBox.Text = clean
+					saveOwnerPlatformList()
+					sendSlotSyncChat(idx)
+				end)
+			end
+
+			local totalH = 8 + #ownerPlatformSlots * (rowHeight + gap)
+			platScroll.CanvasSize = UDim2.fromOffset(0, totalH)
+		end
+
+		addSlotBtn.MouseButton1Click:Connect(function()
+			if isUnloaded then return end
+			local nextIdx = #ownerPlatformSlots + 1
+			table.insert(ownerPlatformSlots, {
+				name = "Plat " .. tostring(nextIdx),
+				pos = nil,
+				altNames = "A" .. tostring(nextIdx),
+			})
+			saveOwnerPlatformList()
+			rebuildOwnerPlatListUI()
+			sendSlotSyncChat(nextIdx)
+		end)
+
+		removeSlotBtn.MouseButton1Click:Connect(function()
+			if isUnloaded or #ownerPlatformSlots <= 1 then return end
+			local removedIdx = #ownerPlatformSlots
+			ownerPlatformSlots[removedIdx].altNames = ""
+			sendSlotSyncChat(removedIdx)
+			table.remove(ownerPlatformSlots, removedIdx)
+			saveOwnerPlatformList()
+			rebuildOwnerPlatListUI()
+		end)
+
+		rebuildOwnerPlatListUI()
+		syncAllOwnerSlots()
 	else
-		local reset97Btn = createButton(frame, "AutoReset97Button", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 108), Color3.fromRGB(40, 43, 52), "[ ] Reset HP<=97 (7s->R->2s)", Enum.Font.GothamSemibold, 11)
+		local symbolBox = createLabeledNumberRow(
+			frame,
+			"AltSymbolRow",
+			106,
+			"Ký hiệu",
+			altSymbol,
+			"vd: A1",
+			function(raw, box)
+				local clean = raw:gsub("|", ",")
+				altSymbol = clean
+				box.Text = clean
+				saveConfig()
+				reevaluateAltAssignment()
+			end
+		)
+
+		local assignedLbl = Instance.new("TextLabel")
+		assignedLbl.Name = "AssignedSlotLabel"
+		assignedLbl.Size = UDim2.new(1, -16, 0, 18)
+		assignedLbl.Position = UDim2.fromOffset(8, 136)
+		assignedLbl.BackgroundColor3 = Color3.fromRGB(36, 40, 50)
+		assignedLbl.Text = "Vị trí: Chung"
+		assignedLbl.TextColor3 = Color3.fromRGB(165, 225, 255)
+		assignedLbl.Font = Enum.Font.GothamBold
+		assignedLbl.TextSize = 10
+		assignedLbl.Parent = frame
+
+		local aCorner = Instance.new("UICorner")
+		aCorner.CornerRadius = UDim.new(0, 5)
+		aCorner.Parent = assignedLbl
+
+		refreshAltAssignedLabel = function()
+			if isUnloaded or not assignedLbl or not assignedLbl.Parent then return end
+			local posStr = customSetPoint and string.format(" (%d,%d,%d)", math.round(customSetPoint.X), math.round(customSetPoint.Y), math.round(customSetPoint.Z)) or ""
+			local tagStr = (altSymbol ~= "") and (" [" .. altSymbol .. "]") or ""
+			if assignedSlotIndex then
+				assignedLbl.Text = string.format("Vị trí: Plat %d%s%s", assignedSlotIndex, tagStr, posStr)
+				assignedLbl.TextColor3 = Color3.fromRGB(140, 240, 175)
+			else
+				assignedLbl.Text = "Vị trí: Chung" .. tagStr .. posStr
+				assignedLbl.TextColor3 = Color3.fromRGB(165, 225, 255)
+			end
+		end
+
+		local reset97Btn = createButton(frame, "AutoReset97Button", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 158), Color3.fromRGB(40, 43, 52), "[ ] Reset HP<=97 (7s->R->2s)", Enum.Font.GothamSemibold, 11)
 
 		refreshReset97ButtonText = function()
 			if isUnloaded or not reset97Btn or not reset97Btn.Parent then return end
@@ -1701,7 +2071,7 @@ local function buildGui()
 			setLowResetEnabled(not isAutoReset97)
 		end)
 
-		local zeroHpRBtn = createButton(frame, "ZeroHpPressRButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 140), Color3.fromRGB(40, 43, 52), "[ ] HP=0 -> 6s ấn R -> 1.5s lên plat", Enum.Font.GothamSemibold, 10)
+		local zeroHpRBtn = createButton(frame, "ZeroHpPressRButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 190), Color3.fromRGB(40, 43, 52), "[ ] HP=0 -> 6s ấn R -> 1.5s lên plat", Enum.Font.GothamSemibold, 10)
 
 		refreshZeroHpRButtonText = function()
 			if isUnloaded or not zeroHpRBtn or not zeroHpRBtn.Parent then return end
@@ -1719,7 +2089,7 @@ local function buildGui()
 			setZeroHpPressREnabled(not isAutoPressROnZeroHp)
 		end)
 
-		local tweenBox = createLabeledNumberRow(frame, "TweenSpeedRow", 174, "Tween Speed", tostring(TWEEN_SPEED), "200", function(raw, box)
+		local tweenBox = createLabeledNumberRow(frame, "TweenSpeedRow", 224, "Tween Speed", tostring(TWEEN_SPEED), "200", function(raw, box)
 			local num = tonumber(raw)
 			if num and num > 0 then
 				TWEEN_SPEED = num
@@ -1730,7 +2100,7 @@ local function buildGui()
 			end
 		end)
 
-		local dodgeBox = createLabeledNumberRow(frame, "DodgeSpeedRow", 204, "Dodge Tween", tostring(DODGE_SPEED), "370", function(raw, box)
+		local dodgeBox = createLabeledNumberRow(frame, "DodgeSpeedRow", 254, "Dodge Tween", tostring(DODGE_SPEED), "370", function(raw, box)
 			local num = tonumber(raw)
 			if num and num > 0 then
 				DODGE_SPEED = num
@@ -1744,7 +2114,7 @@ local function buildGui()
 		local baseYBox = createLabeledNumberRow(
 			frame,
 			"BaseYRow",
-			234,
+			284,
 			"Base Y",
 			tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "",
 			"vd: 1000",
@@ -1766,7 +2136,7 @@ local function buildGui()
 			end
 		)
 
-		local autoBaseYBtn = createButton(frame, "AutoBaseYButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 264), Color3.fromRGB(40, 43, 52), "[ ] Base Y", Enum.Font.GothamSemibold, 12)
+		local autoBaseYBtn = createButton(frame, "AutoBaseYButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 314), Color3.fromRGB(40, 43, 52), "[ ] Base Y", Enum.Font.GothamSemibold, 12)
 
 		refreshAutoBaseYButtonText = function()
 			if isUnloaded or not autoBaseYBtn or not autoBaseYBtn.Parent then return end
@@ -1781,6 +2151,7 @@ local function buildGui()
 
 		refreshAltInputsText = function()
 			if isUnloaded then return end
+			if symbolBox and symbolBox.Parent then symbolBox.Text = tostring(altSymbol or "") end
 			if tweenBox and tweenBox.Parent then tweenBox.Text = tostring(TWEEN_SPEED) end
 			if dodgeBox and dodgeBox.Parent then dodgeBox.Text = tostring(DODGE_SPEED) end
 			if baseYBox and baseYBox.Parent then
@@ -1789,6 +2160,7 @@ local function buildGui()
 			refreshAutoBaseYButtonText()
 			if refreshScanButtonText then refreshScanButtonText() end
 			if refreshZeroHpRButtonText then refreshZeroHpRButtonText() end
+			if refreshAltAssignedLabel then refreshAltAssignedLabel() end
 		end
 
 		autoBaseYBtn.MouseButton1Click:Connect(function()
@@ -1796,7 +2168,8 @@ local function buildGui()
 			setAutoBaseYState(not autoBaseYEnabled)
 		end)
 
-		scanBtn = createButton(frame, "ScanToggleButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 296), Color3.fromRGB(45, 130, 145), "[✓] Quét vật cản: BẬT", Enum.Font.GothamSemibold, 11)
+		scanBtn = createButton(frame, "ScanToggleButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 346), Color3.fromRGB(45, 130, 145), "[✓] Quét vật cản: BẬT", Enum.Font.GothamSemibold, 11)
+		refreshAltAssignedLabel()
 	end
 
 	refreshScanButtonText = function()
@@ -1815,7 +2188,7 @@ local function buildGui()
 		setScanObstacleState(not scanObstacleEnabled)
 	end)
 
-	local bottomY = isOwner and 210 or 330
+	local bottomY = isOwner and 360 or 380
 	local updateBtn = createButton(frame, "UpdateButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, bottomY), Color3.fromRGB(35, 115, 165), "UPDATE", Enum.Font.GothamBold, 11)
 	updateBtn.TextColor3 = Color3.fromRGB(230, 245, 255)
 	updateBtn.MouseButton1Click:Connect(function()

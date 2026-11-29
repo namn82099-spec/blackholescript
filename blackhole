@@ -19,8 +19,7 @@ local DODGE_HORIZONTAL_STUDS = 450
 local OVERHEAD_SCAN_STUDS = 220
 local SCAN_RATE_HZ = 200
 local SCAN_INTERVAL = 1 / SCAN_RATE_HZ
-local STAGE_1_CLIMB_STUDS = 400
-local SKY_CLIMB_STUDS = 700
+local CLIMB_EXTRA_STUDS = 100
 local M1_SPAM_INTERVAL = 0.08
 
 local Players = game:GetService("Players")
@@ -354,7 +353,7 @@ local function startFreezeAtCurrentSpot(hrp, overridePos)
 end
 
 -- ==========================================
--- QUÉT SỚM TRÊN ĐẦU (TỪ 400 STUD TRỞ ĐI) & TÌM HƯỚNG NGANG KHÔNG VẬT CẢN
+-- QUÉT TRÊN ĐẦU (TỪ ĐỘ CAO r CHIA 3 TRỞ LÊN) & TÌM HƯỚNG NGANG KHÔNG VẬT CẢN
 -- ==========================================
 local cachedRayParams = nil
 local cachedRayChar = nil
@@ -606,19 +605,19 @@ local function climbStraightSegment(targetY, myToken)
 	return false
 end
 
-local function climbToSkyWith400Scan(startBaseY, targetY, myToken)
-	local stage400Y = startBaseY + STAGE_1_CLIMB_STUDS
+local function climbToSkyWithThirdHeightScan(startBaseY, targetY, myToken)
+	local scanThresholdY = startBaseY / 3
 
-	-- 1. Từ 0 đến 400 stud: bay thẳng lên, không quét vật cản
-	if targetY > stage400Y then
+	-- 1. Dưới mốc độ cao (startBaseY / 3): bay thẳng lên, chưa quét vật cản
+	if targetY > scanThresholdY then
 		while not isUnloaded and activeMoveSequence and (moveToken == myToken) do
 			local c = LocalPlayer.Character
 			local r = getHrp(c)
 			if not c or not r then return false end
-			if r.Position.Y >= stage400Y - 1.5 then break end
+			if r.Position.Y >= scanThresholdY - 1.5 then break end
 
-			local goal400Pos = Vector3.new(r.Position.X, stage400Y, r.Position.Z)
-			if not tweenSingleSegment(goal400Pos, myToken, nil, TWEEN_SPEED) then
+			local goalThresholdPos = Vector3.new(r.Position.X, scanThresholdY, r.Position.Z)
+			if not tweenSingleSegment(goalThresholdPos, myToken, nil, TWEEN_SPEED) then
 				return false
 			end
 		end
@@ -628,7 +627,7 @@ local function climbToSkyWith400Scan(startBaseY, targetY, myToken)
 
 	if isUnloaded or not activeMoveSequence or moveToken ~= myToken then return false end
 
-	-- 2. Từ 400 stud trở đi: quét sớm trên đầu; có vật cản thì tìm hướng ngang thoáng né 450 stud rồi bay lên tiếp
+	-- 2. Từ độ cao (startBaseY / 3) trở lên: chỉ quét vật cản trên đầu khi độ cao hiện tại > scanThresholdY
 	while not isUnloaded and activeMoveSequence and (moveToken == myToken) do
 		local c = LocalPlayer.Character
 		local r = getHrp(c)
@@ -639,7 +638,10 @@ local function climbToSkyWith400Scan(startBaseY, targetY, myToken)
 			Vector3.new(r.Position.X, targetY, r.Position.Z),
 			myToken,
 			function(currChar, currRoot)
-				return hasOverheadObstacleEarly(currChar, currRoot)
+				if currRoot.Position.Y > scanThresholdY then
+					return hasOverheadObstacleEarly(currChar, currRoot)
+				end
+				return false
 			end,
 			TWEEN_SPEED
 		)
@@ -656,7 +658,7 @@ local function climbToSkyWith400Scan(startBaseY, targetY, myToken)
 			return false
 		end
 
-		local nextClimbY = math.max(targetY, rNow.Position.Y + (SKY_CLIMB_STUDS - STAGE_1_CLIMB_STUDS))
+		local nextClimbY = math.max(targetY, rNow.Position.Y + CLIMB_EXTRA_STUDS)
 		if not climbStraightSegment(nextClimbY, myToken) then
 			return false
 		end
@@ -692,8 +694,8 @@ local function moveViaSkyToTarget(targetPos, onComplete)
 		end
 
 		local startPos = hrp.Position
-		local skyGoalY = math.max(startPos.Y + SKY_CLIMB_STUDS, targetPos.Y)
-		if not climbToSkyWith400Scan(startPos.Y, skyGoalY, myToken) then
+		local skyGoalY = math.max(startPos.Y + CLIMB_EXTRA_STUDS, targetPos.Y)
+		if not climbToSkyWithThirdHeightScan(startPos.Y, skyGoalY, myToken) then
 			cleanupFail()
 			return
 		end

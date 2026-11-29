@@ -1063,10 +1063,19 @@ attachZeroHpRWatcher = function(char)
 		firedForChar = true
 		zeroHpPressBusy = true
 
+		local returnTargetPos = savedOriginCFrame and savedOriginCFrame.Position or getTargetStandPos()
+
 		task.spawn(function()
 			task.wait(6)
 			if not isUnloaded and role == "alt" and isAutoPressROnZeroHp then
 				pressKeyR()
+				task.wait(1.5)
+				if not isUnloaded and role == "alt" and isAutoPressROnZeroHp and returnTargetPos then
+					moveViaSkyToTarget(returnTargetPos, function(finalChar, root, landedPos)
+						startFreezeAtCurrentSpot(root, landedPos)
+						zeroCharacterVelocity(finalChar)
+					end)
+				end
 			end
 			zeroHpPressBusy = false
 		end)

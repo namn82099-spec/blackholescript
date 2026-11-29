@@ -38,6 +38,8 @@ local isActive = false
 local isButtonMode = false
 local isAutoReset97 = false
 local isKillFarm = false
+local autoBaseYEnabled = false
+local customBaseY = nil
 local activeTween = nil
 local activeMoveSequence = false
 local freezeRenderConn = nil
@@ -65,21 +67,25 @@ local triggerAutoUpdate = nil
 local attachHp97Watcher = nil
 
 -- ==========================================
--- LƯU & ĐỌC TỐC ĐỘ CHO ALT (TWEEN_SPEED & DODGE_SPEED)
+-- LƯU & ĐỌC CẤU HÌNH CHO ALT (SPEEDS + AUTO_BASE_Y + BASE_Y)
 -- ==========================================
 local memorySpeedConfig = {
 	tweenSpeed = TWEEN_SPEED,
 	dodgeSpeed = DODGE_SPEED,
+	autoBaseY = false,
+	baseY = nil,
 }
 
 local function canUseFileApi()
 	return typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function"
 end
 
-local function loadSavedSpeeds()
+local function loadSavedConfig()
 	if role ~= "alt" then return end
 	local loadedT = memorySpeedConfig.tweenSpeed
 	local loadedD = memorySpeedConfig.dodgeSpeed
+	local loadedAutoBaseY = memorySpeedConfig.autoBaseY
+	local loadedBaseY = memorySpeedConfig.baseY
 
 	if canUseFileApi() then
 		local okExists, exists = pcall(isfile, SETTINGS_FILE)
@@ -96,6 +102,12 @@ local function loadSavedSpeeds()
 					if tonumber(data.dodgeSpeed) and tonumber(data.dodgeSpeed) > 0 then
 						loadedD = tonumber(data.dodgeSpeed)
 					end
+					if typeof(data.autoBaseY) == "boolean" then
+						loadedAutoBaseY = data.autoBaseY
+					end
+					if tonumber(data.baseY) then
+						loadedBaseY = tonumber(data.baseY)
+					end
 				end
 			end
 		end
@@ -103,26 +115,35 @@ local function loadSavedSpeeds()
 
 	TWEEN_SPEED = loadedT
 	DODGE_SPEED = loadedD
+	autoBaseYEnabled = loadedAutoBaseY
+	customBaseY = loadedBaseY
+
 	memorySpeedConfig.tweenSpeed = TWEEN_SPEED
 	memorySpeedConfig.dodgeSpeed = DODGE_SPEED
+	memorySpeedConfig.autoBaseY = autoBaseYEnabled
+	memorySpeedConfig.baseY = customBaseY
 end
 
-local function saveSpeeds()
+local function saveConfig()
 	if role ~= "alt" then return end
 	memorySpeedConfig.tweenSpeed = TWEEN_SPEED
 	memorySpeedConfig.dodgeSpeed = DODGE_SPEED
+	memorySpeedConfig.autoBaseY = autoBaseYEnabled
+	memorySpeedConfig.baseY = customBaseY
 	if canUseFileApi() then
 		pcall(function()
 			local encoded = HttpService:JSONEncode({
 				tweenSpeed = TWEEN_SPEED,
 				dodgeSpeed = DODGE_SPEED,
+				autoBaseY = autoBaseYEnabled,
+				baseY = customBaseY,
 			})
 			writefile(SETTINGS_FILE, encoded)
 		end)
 	end
 end
 
-loadSavedSpeeds()
+loadSavedConfig()
 
 -- ==========================================
 -- CHỐNG TAG & GỬI CHAT AN TOÀN (CHỈ ALT DÙNG PHẢN HỒI LỆNH)
@@ -133,6 +154,8 @@ local function antiTagText(text)
 	cleaned = cleaned
 		:gsub("tspeed", "t_speed")
 		:gsub("dspeed", "d_speed")
+		:gsub("autobase_y", "auto_base_y")
+		:gsub("basey", "base_y")
 		:gsub("ena_lowreset", "ena lowreset")
 		:gsub("lowreset", "low_reset")
 		:gsub("cmd_ta", "cmd ta")
@@ -605,6 +628,13 @@ local function climbStraightSegment(targetY, myToken)
 	return false
 end
 
+local function getComputedSkyGoalY(startY, targetY)
+	if role == "alt" and autoBaseYEnabled and tonumber(customBaseY) then
+		return tonumber(customBaseY)
+	end
+	return math.max(startY + CLIMB_EXTRA_STUDS, targetY)
+end
+
 local function climbToSkyWithThirdHeightScan(startBaseY, targetY, myToken)
 	local scanThresholdY = startBaseY / 3
 
@@ -658,7 +688,7 @@ local function climbToSkyWithThirdHeightScan(startBaseY, targetY, myToken)
 			return false
 		end
 
-		local nextClimbY = math.max(targetY, rNow.Position.Y + CLIMB_EXTRA_STUDS)
+		local nextClimbY = getComputedSkyGoalY(rNow.Position.Y, targetY)
 		if not climbStraightSegment(nextClimbY, myToken) then
 			return false
 		end
@@ -694,7 +724,7 @@ local function moveViaSkyToTarget(targetPos, onComplete)
 		end
 
 		local startPos = hrp.Position
-		local skyGoalY = math.max(startPos.Y + CLIMB_EXTRA_STUDS, targetPos.Y)
+		local skyGoalY = getComputedSkyGoalY(startPos.Y, targetPos.Y)
 		if not climbToSkyWithThirdHeightScan(startPos.Y, skyGoalY, myToken) then
 			cleanupFail()
 			return
@@ -947,7 +977,7 @@ local function setLowResetEnabled(enabled)
 end
 
 -- ==========================================
--- ĐỒNG BỘ ĐIỂM SET & LỆNH CHAT CHO ALT ($re, $tspeed:..., $dspeed:..., $go, $upd, $ena_lowreset, $cmd_ta, $cmd_tv)
+-- ĐỒNG BỘ ĐIỂM SET & LỆNH CHAT CHO ALT ($re, $tspeed:..., $dspeed:..., $autobase_y, $basey:..., $go, $upd, $ena_lowreset, $cmd_ta, $cmd_tv)
 -- ==========================================
 local SYNC_PREFIX = "__SKYPLAT_POINT__:"
 
@@ -970,8 +1000,8 @@ end
 local function announceCommandsEN()
 	if role ~= "alt" then return end
 	local lines = {
-		"Commands: re (reset + 6.5s R), tspeed:{num} (tween speed + save), dspeed:{num} (dodge speed + save), ena_lowreset (HP<=97 reset 7s R 2s tween)",
-		"More commands: go (tween to set plat with dodge), upd (auto update), cmd_ta (EN list), cmd_tv (VI list)"
+		"Commands: re (reset + 6.5s R), tspeed:{num} (save), dspeed:{num} (save), autobase_y (toggle + save), basey:{num} (set Y + save)",
+		"More commands: ena_lowreset (HP<=97 reset 7s R 2s tween), go (tween to set plat), upd (update), cmd_ta (EN), cmd_tv (VI)"
 	}
 	for _, line in ipairs(lines) do
 		sendAntiTagChat(line)
@@ -982,8 +1012,8 @@ end
 local function announceCommandsVI()
 	if role ~= "alt" then return end
 	local lines = {
-		"Lenh: re (reset + 6.5s an R), tspeed:{so} (tween speed + luu), dspeed:{so} (dodge speed + luu), ena_lowreset (HP<=97 reset 7s R 2s tween)",
-		"Them lenh: go (bay len diem set co ne), upd (tu update), cmd_ta (danh sach tieng Anh), cmd_tv (danh sach tieng Viet)"
+		"Lenh: re (reset + 6.5s an R), tspeed:{so} (luu), dspeed:{so} (luu), autobase_y (bat tat + luu), basey:{so} (dat Y + luu)",
+		"Them lenh: ena_lowreset (HP<=97 reset 7s R 2s tween), go (bay len diem set), upd (update), cmd_ta (TA), cmd_tv (TV)"
 	}
 	for _, line in ipairs(lines) do
 		sendAntiTagChat(line)
@@ -1007,7 +1037,7 @@ local function handleOwnerChatCommand(rawMsg)
 		local num = tonumber(tValStr)
 		if num and num > 0 then
 			TWEEN_SPEED = num
-			saveSpeeds()
+			saveConfig()
 			sendAntiTagChat(string.format("Tween speed set to %g and saved", TWEEN_SPEED))
 		else
 			sendAntiTagChat("Invalid tween speed value")
@@ -1020,10 +1050,35 @@ local function handleOwnerChatCommand(rawMsg)
 		local num = tonumber(dValStr)
 		if num and num > 0 then
 			DODGE_SPEED = num
-			saveSpeeds()
+			saveConfig()
 			sendAntiTagChat(string.format("Dodge speed set to %g and saved", DODGE_SPEED))
 		else
 			sendAntiTagChat("Invalid dodge speed value")
+		end
+		return
+	end
+
+	if lower == "$autobase_y" then
+		autoBaseYEnabled = not autoBaseYEnabled
+		saveConfig()
+		if autoBaseYEnabled then
+			local yInfo = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "not set"
+			sendAntiTagChat(string.format("auto_base_y enabled and saved (base_y: %s)", yInfo))
+		else
+			sendAntiTagChat("auto_base_y disabled and saved (using auto climb Y)")
+		end
+		return
+	end
+
+	local bValStr = lower:match("^%$basey%s*:?%s*([%-+%d%.]+)$")
+	if bValStr then
+		local num = tonumber(bValStr)
+		if num then
+			customBaseY = num
+			saveConfig()
+			sendAntiTagChat(string.format("base_y set to %g and saved", customBaseY))
+		else
+			sendAntiTagChat("Invalid base_y value")
 		end
 		return
 	end

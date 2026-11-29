@@ -15,8 +15,10 @@ local TWEEN_SPEED = DEFAULT_TWEEN_SPEED
 local DODGE_SPEED = DEFAULT_DODGE_SPEED
 
 local STEP_STUDS = 22
-local DODGE_HORIZONTAL_STUDS = 450
-local OVERHEAD_SCAN_STUDS = 220
+local DODGE_HORIZONTAL_STUDS = 220
+local OVERHEAD_SCAN_STUDS = 110
+local GROUND_SAFE_LIFT_STUDS = 25
+local MAX_DODGE_RETRIES = 3
 local SCAN_RATE_HZ = 200
 local SCAN_INTERVAL = 1 / SCAN_RATE_HZ
 local CLIMB_EXTRA_STUDS = 100
@@ -40,6 +42,7 @@ local isAutoReset97 = false
 local isKillFarm = false
 local autoBaseYEnabled = false
 local customBaseY = nil
+local scanObstacleEnabled = true
 local activeTween = nil
 local activeMoveSequence = false
 local freezeRenderConn = nil
@@ -62,6 +65,7 @@ local savedOriginCFrame = nil
 local refreshActionButtonText = nil
 local refreshReset97ButtonText = nil
 local refreshAutoBaseYButtonText = nil
+local refreshScanButtonText = nil
 local refreshAltInputsText = nil
 local setPlatformFeedback = nil
 local activeGui = nil
@@ -69,13 +73,14 @@ local triggerAutoUpdate = nil
 local attachHp97Watcher = nil
 
 -- ==========================================
--- LƯU & ĐỌC CẤU HÌNH CHO ALT (SPEEDS + AUTO_BASE_Y + BASE_Y)
+-- LƯU & ĐỌC CẤU HÌNH CHO ALT (SPEEDS + AUTO_BASE_Y + BASE_Y + SCAN)
 -- ==========================================
 local memorySpeedConfig = {
 	tweenSpeed = TWEEN_SPEED,
 	dodgeSpeed = DODGE_SPEED,
 	autoBaseY = false,
 	baseY = nil,
+	scanObstacle = true,
 }
 
 local function canUseFileApi()
@@ -88,6 +93,7 @@ local function loadSavedConfig()
 	local loadedD = memorySpeedConfig.dodgeSpeed
 	local loadedAutoBaseY = memorySpeedConfig.autoBaseY
 	local loadedBaseY = memorySpeedConfig.baseY
+	local loadedScan = memorySpeedConfig.scanObstacle
 
 	if canUseFileApi() then
 		local okExists, exists = pcall(isfile, SETTINGS_FILE)
@@ -110,6 +116,9 @@ local function loadSavedConfig()
 					if tonumber(data.baseY) then
 						loadedBaseY = tonumber(data.baseY)
 					end
+					if typeof(data.scanObstacle) == "boolean" then
+						loadedScan = data.scanObstacle
+					end
 				end
 			end
 		end
@@ -119,11 +128,13 @@ local function loadSavedConfig()
 	DODGE_SPEED = loadedD
 	autoBaseYEnabled = loadedAutoBaseY
 	customBaseY = loadedBaseY
+	scanObstacleEnabled = loadedScan
 
 	memorySpeedConfig.tweenSpeed = TWEEN_SPEED
 	memorySpeedConfig.dodgeSpeed = DODGE_SPEED
 	memorySpeedConfig.autoBaseY = autoBaseYEnabled
 	memorySpeedConfig.baseY = customBaseY
+	memorySpeedConfig.scanObstacle = scanObstacleEnabled
 end
 
 local function saveConfig()
@@ -132,6 +143,7 @@ local function saveConfig()
 	memorySpeedConfig.dodgeSpeed = DODGE_SPEED
 	memorySpeedConfig.autoBaseY = autoBaseYEnabled
 	memorySpeedConfig.baseY = customBaseY
+	memorySpeedConfig.scanObstacle = scanObstacleEnabled
 	if canUseFileApi() then
 		pcall(function()
 			local encoded = HttpService:JSONEncode({
@@ -139,6 +151,7 @@ local function saveConfig()
 				dodgeSpeed = DODGE_SPEED,
 				autoBaseY = autoBaseYEnabled,
 				baseY = customBaseY,
+				scanObstacle = scanObstacleEnabled,
 			})
 			writefile(SETTINGS_FILE, encoded)
 		end)
@@ -158,6 +171,7 @@ local function antiTagText(text)
 		:gsub("dspeed", "d_speed")
 		:gsub("autobase_y", "auto_base_y")
 		:gsub("basey", "base_y")
+		:gsub("toggle_scan", "toggle scan")
 		:gsub("ena_lowreset", "ena lowreset")
 		:gsub("lowreset", "low_reset")
 		:gsub("cmd_ta", "cmd ta")
@@ -378,7 +392,7 @@ local function startFreezeAtCurrentSpot(hrp, overridePos)
 end
 
 -- ==========================================
--- QUÉT TRÊN ĐẦU (TỪ ĐỘ CAO r CHIA 3 TRỞ LÊN) & TÌM HƯỚNG NGANG KHÔNG VẬT CẢN
+-- QUÉT TRÊN ĐẦU (SAU KHI RỜI MẶT ĐẤT & VƯỢT MỐC) & TÌM HƯỚNG NGANG HƯỚNG VỀ ĐÍCH
 -- ==========================================
 local cachedRayParams = nil
 local cachedRayChar = nil
@@ -404,6 +418,7 @@ end
 local function isBlockingPart(part)
 	if not part or not part:IsA("BasePart") then return false end
 	if part.Name == PLATFORM_NAME then return false end
+	if part.CanCollide == false then return false end
 	return true
 end
 
@@ -413,18 +428,15 @@ local function rayHitsObstacle(origin, dirVec, char)
 end
 
 local function hasOverheadObstacleEarly(currChar, currRoot)
+	if not scanObstacleEnabled then return false end
 	local base = currRoot.Position
 	local upVec = Vector3.new(0, OVERHEAD_SCAN_STUDS, 0)
 	local offsets = {
 		Vector3.zero,
-		Vector3.new(14, 0, 0),
-		Vector3.new(-14, 0, 0),
-		Vector3.new(0, 0, 14),
-		Vector3.new(0, 0, -14),
-		Vector3.new(10, 0, 10),
-		Vector3.new(-10, 0, 10),
-		Vector3.new(10, 0, -10),
-		Vector3.new(-10, 0, -10),
+		Vector3.new(6, 0, 0),
+		Vector3.new(-6, 0, 0),
+		Vector3.new(0, 0, 6),
+		Vector3.new(0, 0, -6),
 	}
 
 	for _, off in ipairs(offsets) do
@@ -437,7 +449,7 @@ local function hasOverheadObstacleEarly(currChar, currRoot)
 end
 
 local function isHorizontalPathClear(originPos, dirUnit, dist, char)
-	for _, yOffset in ipairs({ -8, 0, 25, 50, 75, 100 }) do
+	for _, yOffset in ipairs({ -4, 0, 20, 45 }) do
 		local rayOrigin = Vector3.new(originPos.X, originPos.Y + yOffset, originPos.Z)
 		if rayHitsObstacle(rayOrigin, dirUnit * dist, char) then
 			return false
@@ -446,26 +458,42 @@ local function isHorizontalPathClear(originPos, dirUnit, dist, char)
 	return true
 end
 
-local function findClearHorizontalDodgePos(currentPos, dist, char)
-	local startAngle = math.random() * math.pi * 2
-	local steps = 64
+local function findClearHorizontalDodgePos(currentPos, dist, char, goalPos)
+	local toGoalFlat = Vector3.new((goalPos and goalPos.X or currentPos.X) - currentPos.X, 0, (goalPos and goalPos.Z or currentPos.Z) - currentPos.Z)
+	local hasGoalDir = toGoalFlat.Magnitude > 1
+	local goalDir = hasGoalDir and toGoalFlat.Unit or Vector3.new(0, 0, -1)
+
+	local bestPos = nil
+	local bestScore = -math.huge
+	local steps = 36
+
 	for i = 0, steps - 1 do
-		local angle = startAngle + (i / steps) * math.pi * 2
+		local angle = (i / steps) * math.pi * 2
 		local dir = Vector3.new(math.cos(angle), 0, math.sin(angle)).Unit
 		if isHorizontalPathClear(currentPos, dir, dist, char) then
-			return Vector3.new(
+			local candPos = Vector3.new(
 				currentPos.X + dir.X * dist,
 				currentPos.Y,
 				currentPos.Z + dir.Z * dist
 			)
+			local alignScore = hasGoalDir and dir:Dot(goalDir) or 0
+			local distToGoal = goalPos and Vector3.new(goalPos.X - candPos.X, 0, goalPos.Z - candPos.Z).Magnitude or 0
+			local score = alignScore * 200 - distToGoal * 0.25
+			if score > bestScore then
+				bestScore = score
+				bestPos = candPos
+			end
 		end
 	end
 
-	local fallbackDir = Vector3.new(math.cos(startAngle), 0, math.sin(startAngle)).Unit
+	if bestPos then
+		return bestPos
+	end
+
 	return Vector3.new(
-		currentPos.X + fallbackDir.X * dist,
+		currentPos.X + goalDir.X * math.min(dist, 90),
 		currentPos.Y,
-		currentPos.Z + fallbackDir.Z * dist
+		currentPos.Z + goalDir.Z * math.min(dist, 90)
 	)
 end
 
@@ -641,24 +669,31 @@ local function getComputedSkyGoalY(startY, targetY)
 	return math.max(startY + CLIMB_EXTRA_STUDS, targetY)
 end
 
-local function climbToSkyWithThirdHeightScan(startBaseY, targetY, myToken)
+local function canScanAtAltitude(currY, startBaseY, scanThresholdY)
+	if not scanObstacleEnabled then return false end
+	local minSafeY = math.max(scanThresholdY, startBaseY + GROUND_SAFE_LIFT_STUDS)
+	return currY > minSafeY
+end
+
+local function climbToSkyWithThirdHeightScan(startBaseY, targetY, finalTargetPos, myToken)
 	local scanThresholdY = startBaseY / 3
+	local minScanY = math.max(scanThresholdY, startBaseY + GROUND_SAFE_LIFT_STUDS)
 	local useFixedBaseY = isCustomBaseYActive()
 
-	-- Khi dùng Base Y cố định: nếu đang ở trên Base Y thì hạ về Base Y trước, nếu thấp hơn thì đi tới Base Y (quét trên đầu khi vượt startBaseY / 3)
 	if useFixedBaseY then
+		local dodgeCount = 0
 		while not isUnloaded and activeMoveSequence and (moveToken == myToken) do
 			local c = LocalPlayer.Character
 			local r = getHrp(c)
 			if not c or not r then return false end
 			if math.abs(r.Position.Y - targetY) <= 1.5 then return true end
 
-			local shouldScanOverhead = (r.Position.Y < targetY) and (r.Position.Y > scanThresholdY)
+			local shouldScanOverhead = scanObstacleEnabled and (dodgeCount < MAX_DODGE_RETRIES) and (r.Position.Y < targetY) and (r.Position.Y > minScanY)
 			local ok, hitObstacle = tweenSingleSegment(
 				Vector3.new(r.Position.X, targetY, r.Position.Z),
 				myToken,
 				shouldScanOverhead and function(currChar, currRoot)
-					return currRoot.Position.Y > scanThresholdY and hasOverheadObstacleEarly(currChar, currRoot)
+					return canScanAtAltitude(currRoot.Position.Y, startBaseY, scanThresholdY) and hasOverheadObstacleEarly(currChar, currRoot)
 				end or nil,
 				TWEEN_SPEED
 			)
@@ -666,11 +701,12 @@ local function climbToSkyWithThirdHeightScan(startBaseY, targetY, myToken)
 			if ok then return true end
 			if not hitObstacle then return false end
 
+			dodgeCount += 1
 			local cNow = LocalPlayer.Character
 			local rNow = getHrp(cNow)
 			if not cNow or not rNow then return false end
 
-			local dodgePos = findClearHorizontalDodgePos(rNow.Position, DODGE_HORIZONTAL_STUDS, cNow)
+			local dodgePos = findClearHorizontalDodgePos(rNow.Position, DODGE_HORIZONTAL_STUDS, cNow, finalTargetPos)
 			if not tweenSingleSegment(dodgePos, myToken, nil, DODGE_SPEED) then
 				return false
 			end
@@ -678,15 +714,19 @@ local function climbToSkyWithThirdHeightScan(startBaseY, targetY, myToken)
 		return false
 	end
 
-	-- 1. Dưới mốc độ cao (startBaseY / 3): bay thẳng lên, chưa quét vật cản
-	if targetY > scanThresholdY then
+	if not scanObstacleEnabled then
+		return climbOrMoveYSegment(targetY, myToken)
+	end
+
+	-- 1. Dưới vùng an toàn khỏi mặt đất (minScanY): bay thẳng lên, chưa quét vật cản
+	if targetY > minScanY then
 		while not isUnloaded and activeMoveSequence and (moveToken == myToken) do
 			local c = LocalPlayer.Character
 			local r = getHrp(c)
 			if not c or not r then return false end
-			if r.Position.Y >= scanThresholdY - 1.5 then break end
+			if r.Position.Y >= minScanY - 1.5 then break end
 
-			local goalThresholdPos = Vector3.new(r.Position.X, scanThresholdY, r.Position.Z)
+			local goalThresholdPos = Vector3.new(r.Position.X, minScanY, r.Position.Z)
 			if not tweenSingleSegment(goalThresholdPos, myToken, nil, TWEEN_SPEED) then
 				return false
 			end
@@ -697,33 +737,33 @@ local function climbToSkyWithThirdHeightScan(startBaseY, targetY, myToken)
 
 	if isUnloaded or not activeMoveSequence or moveToken ~= myToken then return false end
 
-	-- 2. Từ độ cao (startBaseY / 3) trở lên: chỉ quét vật cản trên đầu khi độ cao hiện tại > scanThresholdY
+	-- 2. Khi đã bay lên khỏi mặt đất (currY > minScanY): quét trên đầu và né có định hướng về đích
+	local dodgeCount = 0
 	while not isUnloaded and activeMoveSequence and (moveToken == myToken) do
 		local c = LocalPlayer.Character
 		local r = getHrp(c)
 		if not c or not r then return false end
 		if r.Position.Y >= targetY - 1.5 then return true end
 
+		local allowScan = scanObstacleEnabled and (dodgeCount < MAX_DODGE_RETRIES)
 		local ok, hitObstacle = tweenSingleSegment(
 			Vector3.new(r.Position.X, targetY, r.Position.Z),
 			myToken,
-			function(currChar, currRoot)
-				if currRoot.Position.Y > scanThresholdY then
-					return hasOverheadObstacleEarly(currChar, currRoot)
-				end
-				return false
-			end,
+			allowScan and function(currChar, currRoot)
+				return canScanAtAltitude(currRoot.Position.Y, startBaseY, scanThresholdY) and hasOverheadObstacleEarly(currChar, currRoot)
+			end or nil,
 			TWEEN_SPEED
 		)
 
 		if ok then return true end
 		if not hitObstacle then return false end
 
+		dodgeCount += 1
 		local cNow = LocalPlayer.Character
 		local rNow = getHrp(cNow)
 		if not cNow or not rNow then return false end
 
-		local dodgePos = findClearHorizontalDodgePos(rNow.Position, DODGE_HORIZONTAL_STUDS, cNow)
+		local dodgePos = findClearHorizontalDodgePos(rNow.Position, DODGE_HORIZONTAL_STUDS, cNow, finalTargetPos)
 		if not tweenSingleSegment(dodgePos, myToken, nil, DODGE_SPEED) then
 			return false
 		end
@@ -765,7 +805,7 @@ local function moveViaSkyToTarget(targetPos, onComplete)
 
 		local startPos = hrp.Position
 		local skyGoalY = getComputedSkyGoalY(startPos.Y, targetPos.Y)
-		if not climbToSkyWithThirdHeightScan(startPos.Y, skyGoalY, myToken) then
+		if not climbToSkyWithThirdHeightScan(startPos.Y, skyGoalY, targetPos, myToken) then
 			cleanupFail()
 			return
 		end
@@ -1023,8 +1063,17 @@ local function setAutoBaseYState(enabled)
 	if refreshAutoBaseYButtonText then refreshAutoBaseYButtonText() end
 end
 
+local function setScanObstacleState(enabled)
+	if isUnloaded then return end
+	scanObstacleEnabled = enabled and true or false
+	if role == "alt" then
+		saveConfig()
+	end
+	if refreshScanButtonText then refreshScanButtonText() end
+end
+
 -- ==========================================
--- ĐỒNG BỘ ĐIỂM SET & LỆNH CHAT CHO ALT ($re, $tspeed:..., $dspeed:..., $autobase_y, $basey:..., $go, $upd, $ena_lowreset, $cmd_ta, $cmd_tv)
+-- ĐỒNG BỘ ĐIỂM SET & LỆNH CHAT CHO ALT ($re, $tspeed:..., $dspeed:..., $autobase_y, $basey:..., $toggle_scan, $go, $upd, $ena_lowreset, $cmd_ta, $cmd_tv)
 -- ==========================================
 local SYNC_PREFIX = "__SKYPLAT_POINT__:"
 
@@ -1047,7 +1096,7 @@ end
 local function announceCommandsEN()
 	if role ~= "alt" then return end
 	local lines = {
-		"Commands: re (reset + 6.5s R), tspeed:{num} (save), dspeed:{num} (save), autobase_y (toggle + save), basey:{num} (cruise Y + save)",
+		"Commands: re (reset + 6.5s R), tspeed:{num} (save), dspeed:{num} (save), autobase_y (toggle + save), basey:{num} (cruise Y + save), toggle_scan",
 		"More commands: ena_lowreset (HP<=97 reset 7s R 2s tween), go (tween to set plat), upd (update), cmd_ta (EN), cmd_tv (VI)"
 	}
 	for _, line in ipairs(lines) do
@@ -1059,7 +1108,7 @@ end
 local function announceCommandsVI()
 	if role ~= "alt" then return end
 	local lines = {
-		"Lenh: re (reset + 6.5s an R), tspeed:{so} (luu), dspeed:{so} (luu), autobase_y (bat tat + luu), basey:{so} (do cao bay ngang + luu)",
+		"Lenh: re (reset + 6.5s an R), tspeed:{so} (luu), dspeed:{so} (luu), autobase_y (bat tat + luu), basey:{so} (luu), toggle_scan (bat tat quet)",
 		"Them lenh: ena_lowreset (HP<=97 reset 7s R 2s tween), go (bay len diem set), upd (update), cmd_ta (TA), cmd_tv (TV)"
 	}
 	for _, line in ipairs(lines) do
@@ -1129,6 +1178,12 @@ local function handleOwnerChatCommand(rawMsg)
 		else
 			sendAntiTagChat("Invalid base_y value")
 		end
+		return
+	end
+
+	if lower == "$toggle_scan" then
+		setScanObstacleState(not scanObstacleEnabled)
+		sendAntiTagChat(scanObstacleEnabled and "Obstacle scan enabled and saved" or "Obstacle scan disabled and saved")
 		return
 	end
 
@@ -1288,7 +1343,7 @@ local function unloadScript()
 	if existingGui then pcall(function() existingGui:Destroy() end) end
 
 	customSetPoint, savedOriginCFrame = nil, nil
-	refreshActionButtonText, refreshReset97ButtonText, refreshAutoBaseYButtonText, refreshAltInputsText, setPlatformFeedback = nil, nil, nil, nil, nil
+	refreshActionButtonText, refreshReset97ButtonText, refreshAutoBaseYButtonText, refreshScanButtonText, refreshAltInputsText, setPlatformFeedback = nil, nil, nil, nil, nil, nil
 end
 
 local function fetchNoCacheRaw(url)
@@ -1441,8 +1496,8 @@ local function buildGui()
 	local isOwner = (role == "owner")
 	local frame = Instance.new("Frame")
 	frame.Name = "MainFrame"
-	frame.Size = UDim2.fromOffset(224, isOwner and 244 or 328)
-	frame.Position = UDim2.new(0.5, -112, 0.16, 0)
+	frame.Size = UDim2.fromOffset(224, isOwner and 276 or 360)
+	frame.Position = UDim2.new(0.5, -112, 0.14, 0)
 	frame.BackgroundColor3 = Color3.fromRGB(28, 30, 36)
 	frame.BorderSizePixel = 0
 	frame.Active = true
@@ -1503,6 +1558,8 @@ local function buildGui()
 		refreshActionButtonText()
 	end)
 
+	local scanBtn = nil
+
 	if isOwner then
 		local setPlatBtn = createButton(frame, "SetPlatformButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 108), Color3.fromRGB(85, 65, 145), "SET PLATFORM", Enum.Font.GothamBold, 11)
 		local feedbackToken = 0
@@ -1531,6 +1588,8 @@ local function buildGui()
 			killFarmBtn.BackgroundColor3 = nextState and Color3.fromRGB(165, 65, 55) or Color3.fromRGB(40, 43, 52)
 			toggleKillFarm(nextState)
 		end)
+
+		scanBtn = createButton(frame, "ScanToggleButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 176), Color3.fromRGB(45, 130, 145), "[✓] Quét vật cản: BẬT", Enum.Font.GothamSemibold, 11)
 	else
 		local reset97Btn = createButton(frame, "AutoReset97Button", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 108), Color3.fromRGB(40, 43, 52), "[ ] Reset HP<=97 (7s->R->2s)", Enum.Font.GothamSemibold, 11)
 
@@ -1618,15 +1677,34 @@ local function buildGui()
 				baseYBox.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
 			end
 			refreshAutoBaseYButtonText()
+			if refreshScanButtonText then refreshScanButtonText() end
 		end
 
 		autoBaseYBtn.MouseButton1Click:Connect(function()
 			if isUnloaded then return end
 			setAutoBaseYState(not autoBaseYEnabled)
 		end)
+
+		scanBtn = createButton(frame, "ScanToggleButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 264), Color3.fromRGB(45, 130, 145), "[✓] Quét vật cản: BẬT", Enum.Font.GothamSemibold, 11)
 	end
 
-	local bottomY = isOwner and 176 or 266
+	refreshScanButtonText = function()
+		if isUnloaded or not scanBtn or not scanBtn.Parent then return end
+		if scanObstacleEnabled then
+			scanBtn.Text = "[✓] Quét vật cản: BẬT"
+			scanBtn.BackgroundColor3 = Color3.fromRGB(45, 130, 145)
+		else
+			scanBtn.Text = "[ ] Quét vật cản: TẮT"
+			scanBtn.BackgroundColor3 = Color3.fromRGB(95, 55, 55)
+		end
+	end
+
+	scanBtn.MouseButton1Click:Connect(function()
+		if isUnloaded then return end
+		setScanObstacleState(not scanObstacleEnabled)
+	end)
+
+	local bottomY = isOwner and 210 or 298
 	local updateBtn = createButton(frame, "UpdateButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, bottomY), Color3.fromRGB(35, 115, 165), "UPDATE", Enum.Font.GothamBold, 11)
 	updateBtn.TextColor3 = Color3.fromRGB(230, 245, 255)
 	updateBtn.MouseButton1Click:Connect(function()
@@ -1640,6 +1718,7 @@ local function buildGui()
 	refreshActionButtonText()
 	refreshReset97ButtonText()
 	refreshAutoBaseYButtonText()
+	refreshScanButtonText()
 end
 
 buildGui()

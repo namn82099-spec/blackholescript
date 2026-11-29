@@ -57,6 +57,7 @@ local respawnMovePending = false
 local manualResetBusy = false
 local lowResetBusy = false
 local zeroHpPressBusy = false
+local pendingLowResetDelayForZeroHp = false
 local moveToken = 0
 
 local connections = {}
@@ -1065,10 +1066,13 @@ local function triggerManualResetByCommand()
 	end)
 end
 
--- Nút 1: Chỉ reset khi máu <= 97 (đoạn sau do nút 2 xử lý)
+-- Nút 1: Chỉ reset khi máu <= 97; nếu nút 1 đang bật thì đánh dấu để nút 2 đợi 1s rồi mới chạy
 local function triggerLowHpResetOnly(char)
 	if isUnloaded or role ~= "alt" or not isAutoReset97 or lowResetBusy then return end
 	lowResetBusy = true
+	if isAutoReset97 then
+		pendingLowResetDelayForZeroHp = true
+	end
 
 	task.spawn(function()
 		pcall(function()
@@ -1079,13 +1083,19 @@ local function triggerLowHpResetOnly(char)
 	end)
 end
 
--- Nút 2: Khi máu = 0 -> đợi 6s -> ấn R -> đợi 1.5s -> bay lên vị trí
+-- Nút 2: Nếu nút 1 bật (và vừa gọi force reset) thì đợi 1s rồi mới bắt đầu; nếu nút 1 tắt thì chạy bình thường không check gì
 local function triggerAutoResetZeroFlow(char)
 	if isUnloaded or role ~= "alt" or not isAutoPressROnZeroHp or zeroHpPressBusy then return end
 	zeroHpPressBusy = true
 
 	task.spawn(function()
 		pcall(function()
+			if isAutoReset97 and pendingLowResetDelayForZeroHp then
+				pendingLowResetDelayForZeroHp = false
+				task.wait(1)
+				if isUnloaded or role ~= "alt" or not isAutoPressROnZeroHp then return end
+			end
+
 			task.wait(6)
 			if isUnloaded or role ~= "alt" or not isAutoPressROnZeroHp then return end
 			pressKeyR()
@@ -1222,6 +1232,7 @@ local function setLowResetEnabled(enabled)
 		attachHp97Watcher(LocalPlayer.Character)
 	else
 		stopHp97Watcher()
+		pendingLowResetDelayForZeroHp = false
 		lowResetBusy = false
 		if refreshReset97ButtonText then refreshReset97ButtonText() end
 	end
@@ -1235,6 +1246,7 @@ local function setZeroHpPressREnabled(enabled)
 		if refreshZeroHpRButtonText then refreshZeroHpRButtonText() end
 		if LocalPlayer.Character then attachZeroHpRWatcher(LocalPlayer.Character) end
 	else
+		pendingLowResetDelayForZeroHp = false
 		zeroHpPressBusy = false
 		if refreshZeroHpRButtonText then refreshZeroHpRButtonText() end
 	end
@@ -1549,6 +1561,7 @@ local function unloadScript()
 	manualResetBusy = false
 	lowResetBusy = false
 	zeroHpPressBusy = false
+	pendingLowResetDelayForZeroHp = false
 	respawnMovePending = false
 	cachedRayParams = nil
 	cachedRayChar = nil

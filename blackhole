@@ -884,8 +884,10 @@ local function pressKeyR()
 	end)
 end
 
--- Sau khi reset/hồi sinh: chờ delay tương ứng rồi tự bay lên platform đã gọi
+-- Chỉ nhánh HP = 0 mới tự bay lên platform sau khi hồi sinh; nhánh HP < 99 không tự bay về
 local function waitForRespawnAndGoUp(myFlowToken, goDelay, mode)
+	if mode == "low97" then return end
+
 	local waitGo = math.max(tonumber(goDelay) or 0, 0)
 	if waitGo > 0 then task.wait(waitGo) end
 	if not isFlowValid(mode, myFlowToken) then return end
@@ -963,7 +965,9 @@ local function runResetFlow(mode, pressREnabled, rDelay, goDelay, myToken, char)
 		if not isFlowValid(mode, myToken) or not pressREnabled then return end
 		pressKeyR()
 	end
-	waitForRespawnAndGoUp(myToken, goDelay, mode)
+	if mode ~= "low97" then
+		waitForRespawnAndGoUp(myToken, goDelay, mode)
+	end
 end
 
 local function triggerLowHpResetOnly(char)
@@ -972,6 +976,7 @@ local function triggerLowHpResetOnly(char)
 	low97FlowToken += 1
 	local my97Token = low97FlowToken
 	pendingLowResetDelayForZeroHp = true
+	respawnMovePending = false
 
 	forceResetCharacter(char or LocalPlayer.Character)
 
@@ -1384,7 +1389,7 @@ local function hookCharacter(char)
 		hum.Died:Connect(function()
 			if isUnloaded then return end
 			stopKillFarm(false); cancelActiveMove(); stopFreeze()
-			if role == "alt" and not isButtonMode and isActive and customSetPoint then
+			if role == "alt" and not isAutoReset97 and not isButtonMode and isActive and customSetPoint then
 				respawnMovePending = true
 			end
 		end)
@@ -1396,14 +1401,14 @@ if LocalPlayer.Character then hookCharacter(LocalPlayer.Character) end
 trackConn(LocalPlayer.CharacterAdded:Connect(function(newChar)
 	if isUnloaded then return end
 	hookCharacter(newChar)
-	if role == "alt" and not isButtonMode and isActive and respawnMovePending and customSetPoint then
+	if role == "alt" and not isAutoReset97 and not isButtonMode and isActive and respawnMovePending and customSetPoint then
 		respawnMovePending = false
 		local hrp, hum = newChar:WaitForChild("HumanoidRootPart", 10), newChar:WaitForChild("Humanoid", 10)
 		if not isUnloaded and hrp and hum then
 			local elapsed = 0
 			while not isUnloaded and hum:GetState() == Enum.HumanoidStateType.Dead and elapsed < 3 do elapsed += task.wait(0.05) end
 			if isUnloaded then return end
-			local extraDelay = isAutoReset97 and math.max(tonumber(delayGo97) or 0, 0) or (isAutoPressROnZeroHp and math.max(tonumber(delayGoZero) or 0, 0) or 0.25)
+			local extraDelay = isAutoPressROnZeroHp and math.max(tonumber(delayGoZero) or 0, 0) or 0.25
 			task.wait(extraDelay)
 			if isUnloaded then return end
 			goUpToPlatform()
@@ -1616,7 +1621,7 @@ local function populateAltControls(container, startY, includeActionHeader)
 	end)
 	local baseYBox = createLabeledRow(container, "BaseYRow", y + 336, "Base Y", tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "", "vd: 1000", function(raw, box)
 		if raw == "" then customBaseY = nil; saveConfig(); box.Text = ""; return end
-		local n = tonumber(raw); if n then customBaseY = n; saveConfig() end
+		local n = tonumber(raw); if n then customBaseY = n; autoBaseYEnabled = true; saveConfig(); callUiRefresh("autoBaseY") end
 		box.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
 	end)
 
@@ -1762,7 +1767,7 @@ local function buildGui()
 		createLabeledRow(frame, "OwnerBaseYRow", 247, "Base Y", tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "", "vd: 1000", function(raw, box)
 			if raw == "" then customBaseY = nil; saveConfig(); box.Text = ""; return end
 			local n = tonumber(raw)
-			if n then customBaseY = n; saveConfig() end
+			if n then customBaseY = n; autoBaseYEnabled = true; saveConfig(); callUiRefresh("autoBaseY") end
 			box.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
 		end)
 

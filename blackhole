@@ -6,35 +6,41 @@ local SCRIPT_RAW_URL = "https://raw.githubusercontent.com/namn82099-spec/blackho
 local SETTINGS_FILE = "SkyPlatform_SpeedConfig.json"
 local OWNER_PLAT_FILE = "SkyPlatform_SavedPoints.json"
 local OWNER_SETTINGS_FILE = "SkyPlatform_OwnerConfig.json"
-
+local CALL_PREFIX = "__SP_CALL__:"
 local FIXED_FALLBACK_POS = Vector3.new(0, 1000, 0)
 
-local DEFAULT_TWEEN_SPEED = 200
-local DEFAULT_DODGE_SPEED = 370
-local TWEEN_SPEED = DEFAULT_TWEEN_SPEED
-local DODGE_SPEED = DEFAULT_DODGE_SPEED
+local TWEEN_SPEED, DODGE_SPEED = 200, 370
+local DEFAULT_DELAY_R_97, DEFAULT_DELAY_GO_97 = 6, 1.5
+local DEFAULT_DELAY_R_ZERO, DEFAULT_DELAY_GO_ZERO = 6, 1.5
+local delayR97, delayGo97 = DEFAULT_DELAY_R_97, DEFAULT_DELAY_GO_97
+local delayRZero, delayGoZero = DEFAULT_DELAY_R_ZERO, DEFAULT_DELAY_GO_ZERO
+local autoPressR97Enabled, autoPressRZeroEnabled = false, false
+local altFreezeEnabled = true
 
-local DEFAULT_DELAY_R_97 = 6
-local DEFAULT_DELAY_GO_97 = 1.5
-local DEFAULT_DELAY_R_ZERO = 6
-local DEFAULT_DELAY_GO_ZERO = 1.5
+local STEP_STUDS, DODGE_HORIZONTAL_STUDS, OVERHEAD_SCAN_STUDS = 22, 220, 110
+local GROUND_SAFE_LIFT_STUDS, MAX_DODGE_RETRIES = 25, 3
+local SCAN_INTERVAL, CLIMB_EXTRA_STUDS, M1_SPAM_INTERVAL = 1 / 200, 100, 0.08
 
-local delayR97 = DEFAULT_DELAY_R_97
-local delayGo97 = DEFAULT_DELAY_GO_97
-local delayRZero = DEFAULT_DELAY_R_ZERO
-local delayGoZero = DEFAULT_DELAY_GO_ZERO
-local autoPressR97Enabled = true
-local autoPressRZeroEnabled = true
-
-local STEP_STUDS = 22
-local DODGE_HORIZONTAL_STUDS = 220
-local OVERHEAD_SCAN_STUDS = 110
-local GROUND_SAFE_LIFT_STUDS = 25
-local MAX_DODGE_RETRIES = 3
-local SCAN_RATE_HZ = 200
-local SCAN_INTERVAL = 1 / SCAN_RATE_HZ
-local CLIMB_EXTRA_STUDS = 100
-local M1_SPAM_INTERVAL = 0.08
+local ALL_COMMANDS_TEXT = table.concat({
+	"$re : Reset + doi R2+0.5s + an R",
+	"$stop : Huy luong bay/cho + bo freeze",
+	"$go : Bay den vi tri dang chon",
+	"$upd : Update script tu GitHub",
+	"$tspeed:{s} : Doi Tween Speed + luu",
+	"$dspeed:{s} : Doi Dodge Tween + luu",
+	"$basey:{s} : Dat Base Y + luu",
+	"$autobase_y : Bat/tat Base Y + luu",
+	"$toggle_scan : Bat/tat quet vat can + luu",
+	"$tfreeze : Bat/tat freeze Alt + luu",
+	"$ena_lowreset : Bat Nut 1 (HP<=97)",
+	"$tr97 : Bat/tat tu an R Nut 1 + luu",
+	"$tr0 : Bat/tat tu an R Nut 2 + luu",
+	"$r97:{s} : Delay R 1 + luu",
+	"$go97:{s} : Delay Bay 1 + luu",
+	"$r0:{s} : Delay R 2 + luu",
+	"$go0:{s} : Delay Bay 2 + luu",
+	"$cmd_ta / $cmd_tv : In lenh EN / VI",
+}, "\n")
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -44,36 +50,19 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
-local role = (LocalPlayer.Name == OwnerName) and "owner" or "alt"
+local isOwner = (LocalPlayer.Name == OwnerName)
+local role = isOwner and "owner" or "alt"
 
-local isUnloaded = false
-local isUpdating = false
-local isActive = false
-local isButtonMode = false
-local isAutoReset97 = false
-local isAutoPressROnZeroHp = false
-local isKillFarm = false
-local autoBaseYEnabled = false
-local customBaseY = nil
-local scanObstacleEnabled = true
-local activeTween = nil
-local activeMoveSequence = false
-local freezeRenderConn = nil
-local freezeHeartConn = nil
-local hpWatchConn = nil
-local hp97HeartbeatConn = nil
-local zeroHpWatchConn = nil
-local zeroHpDiedConn = nil
-local killFarmThread = nil
-local frozenCFrame = nil
-local respawnMovePending = false
-local manualResetBusy = false
-local lowResetBusy = false
-local zeroHpPressBusy = false
-local pendingLowResetDelayForZeroHp = false
-local moveToken = 0
-local low97FlowToken = 0
-local zeroHpFlowToken = 0
+local isUnloaded, isUpdating, isActive, isButtonMode = false, false, false, false
+local isAutoReset97, isAutoPressROnZeroHp, isKillFarm = false, false, false
+local autoBaseYEnabled, customBaseY, scanObstacleEnabled = false, nil, true
+local activeTween, activeMoveSequence = nil, false
+local freezeRenderConn, freezeHeartConn, frozenCFrame = nil, nil, nil
+local hpWatchConn, hp97HeartbeatConn, zeroHpWatchConn, zeroHpDiedConn = nil, nil, nil, nil
+local killFarmThread, respawnMovePending = nil, false
+local manualResetBusy, lowResetBusy, zeroHpPressBusy, pendingLowResetDelayForZeroHp = false, false, false, false
+local moveToken, low97FlowToken, zeroHpFlowToken = 0, 0, 0
+local cachedRayParams, cachedRayChar = nil, nil
 
 local connections = {}
 local function trackConn(conn)
@@ -81,72 +70,45 @@ local function trackConn(conn)
 	return conn
 end
 
-local altSymbol = ""
-local customSetPoint = nil
-local matchedCallSymbol = ""
-local matchedCallIndex = nil
+local altSymbol, customSetPoint, matchedCallSymbol, matchedCallIndex = "", nil, "", nil
+local savedPositionList, selectedListIndex, callSymbolInput, savedOriginCFrame = {}, nil, "", nil
+local uiRefreshes = {}
+local activeGui, triggerAutoUpdate, attachHp97Watcher, attachZeroHpRWatcher = nil, nil, nil, nil
 
--- Danh sách các vị trí owner đã từng SET (chỉ lưu tọa độ, không chat khi SET)
-local savedPositionList = {}
-local selectedListIndex = nil
-local callSymbolInput = ""
-
-local savedOriginCFrame = nil
-local refreshActionButtonText = nil
-local refreshReset97ButtonText = nil
-local refreshZeroHpRButtonText = nil
-local refreshPressR97ToggleText = nil
-local refreshPressRZeroToggleText = nil
-local refreshAutoBaseYButtonText = nil
-local refreshScanButtonText = nil
-local refreshAltInputsText = nil
-local refreshAltStatusLabel = nil
-local rebuildSavedListUI = nil
-local activeGui = nil
-local triggerAutoUpdate = nil
-local attachHp97Watcher = nil
-local attachZeroHpRWatcher = nil
-
-local function canWriteFile()
-	return typeof(writefile) == "function"
+local function canWriteFile() return typeof(writefile) == "function" end
+local function canReadFile() return typeof(readfile) == "function" and typeof(isfile) == "function" end
+local function callUiRefresh(key)
+	local fn = uiRefreshes[key]
+	if fn then fn() end
 end
 
-local function canReadFile()
-	return typeof(readfile) == "function" and typeof(isfile) == "function"
+local function isFlowValid(mode, token)
+	if isUnloaded or role ~= "alt" then return false end
+	if mode == "low97" then return isAutoReset97 and low97FlowToken == token end
+	if mode == "zero" then return isAutoPressROnZeroHp and zeroHpFlowToken == token end
+	return true
 end
 
 -- ==========================================
--- LƯU & ĐỌC DANH SÁCH VỊ TRÍ CHO OWNER
+-- LƯU & ĐỌC DỮ LIỆU
 -- ==========================================
 local function reindexSavedPoints()
-	for i, item in ipairs(savedPositionList) do
-		item.label = string.format("Pos #%d", i)
-	end
+	for i, item in ipairs(savedPositionList) do item.label = "Pos #" .. i end
 	if #savedPositionList == 0 then
-		selectedListIndex = nil
-		customSetPoint = nil
+		selectedListIndex, customSetPoint = nil, nil
 	else
-		if not selectedListIndex or selectedListIndex < 1 then
-			selectedListIndex = 1
-		elseif selectedListIndex > #savedPositionList then
-			selectedListIndex = #savedPositionList
-		end
+		selectedListIndex = math.clamp(selectedListIndex or 1, 1, #savedPositionList)
 		customSetPoint = savedPositionList[selectedListIndex].pos
 	end
 end
 
 local function saveOwnerPointsToFile()
-	if role ~= "owner" or not canWriteFile() then return end
+	if not isOwner or not canWriteFile() then return end
 	pcall(function()
 		local arr = {}
 		for i, item in ipairs(savedPositionList) do
 			if item and item.pos then
-				table.insert(arr, {
-					label = string.format("Pos #%d", i),
-					x = item.pos.X,
-					y = item.pos.Y,
-					z = item.pos.Z,
-				})
+				table.insert(arr, { label = "Pos #" .. i, x = item.pos.X, y = item.pos.Y, z = item.pos.Z })
 			end
 		end
 		writefile(OWNER_PLAT_FILE, HttpService:JSONEncode(arr))
@@ -154,23 +116,17 @@ local function saveOwnerPointsToFile()
 end
 
 local function loadOwnerPointsFromFile()
-	if role ~= "owner" or not canReadFile() then return end
-	local okExists, exists = pcall(isfile, OWNER_PLAT_FILE)
-	if not okExists or not exists then return end
-	local okRead, raw = pcall(readfile, OWNER_PLAT_FILE)
-	if not okRead or typeof(raw) ~= "string" or #raw == 0 then return end
-	local okDecode, decoded = pcall(function()
-		return HttpService:JSONDecode(raw)
-	end)
-	if not okDecode or typeof(decoded) ~= "table" then return end
-
+	if not isOwner or not canReadFile() then return end
+	local okE, exists = pcall(isfile, OWNER_PLAT_FILE)
+	if not okE or not exists then return end
+	local okR, raw = pcall(readfile, OWNER_PLAT_FILE)
+	if not okR or typeof(raw) ~= "string" or #raw == 0 then return end
+	local okD, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+	if not okD or typeof(decoded) ~= "table" then return end
 	local loaded = {}
-	for i, entry in ipairs(decoded) do
-		if typeof(entry) == "table" and tonumber(entry.x) and tonumber(entry.y) and tonumber(entry.z) then
-			table.insert(loaded, {
-				label = string.format("Pos #%d", i),
-				pos = Vector3.new(tonumber(entry.x), tonumber(entry.y), tonumber(entry.z)),
-			})
+	for i, e in ipairs(decoded) do
+		if typeof(e) == "table" and tonumber(e.x) and tonumber(e.y) and tonumber(e.z) then
+			table.insert(loaded, { label = "Pos #" .. i, pos = Vector3.new(tonumber(e.x), tonumber(e.y), tonumber(e.z)) })
 		end
 	end
 	savedPositionList = loaded
@@ -179,185 +135,105 @@ end
 
 loadOwnerPointsFromFile()
 
--- ==========================================
--- LƯU & ĐỌC CẤU HÌNH CHO ALT & OWNER
--- ==========================================
 local memorySpeedConfig = {
-	tweenSpeed = TWEEN_SPEED,
-	dodgeSpeed = DODGE_SPEED,
-	autoBaseY = false,
-	baseY = nil,
-	scanObstacle = true,
-	altSymbol = "",
-	delayR97 = delayR97,
-	delayGo97 = delayGo97,
-	delayRZero = delayRZero,
-	delayGoZero = delayGoZero,
-	autoPressR97Enabled = autoPressR97Enabled,
-	autoPressRZeroEnabled = autoPressRZeroEnabled,
+	tweenSpeed = TWEEN_SPEED, dodgeSpeed = DODGE_SPEED,
+	autoBaseY = false, baseY = nil, scanObstacle = true, altSymbol = "",
+	delayR97 = delayR97, delayGo97 = delayGo97, delayRZero = delayRZero, delayGoZero = delayGoZero,
+	autoPressR97Enabled = autoPressR97Enabled, autoPressRZeroEnabled = autoPressRZeroEnabled,
+	altFreezeEnabled = altFreezeEnabled,
 }
 
 local function getConfigFilePath()
-	return (role == "owner") and OWNER_SETTINGS_FILE or SETTINGS_FILE
+	return isOwner and OWNER_SETTINGS_FILE or SETTINGS_FILE
+end
+
+local function syncConfigVars(fromMemory)
+	if fromMemory then
+		TWEEN_SPEED = memorySpeedConfig.tweenSpeed
+		DODGE_SPEED = memorySpeedConfig.dodgeSpeed
+		autoBaseYEnabled = memorySpeedConfig.autoBaseY
+		customBaseY = memorySpeedConfig.baseY
+		scanObstacleEnabled = memorySpeedConfig.scanObstacle
+		altSymbol = memorySpeedConfig.altSymbol
+		delayR97, delayGo97 = memorySpeedConfig.delayR97, memorySpeedConfig.delayGo97
+		delayRZero, delayGoZero = memorySpeedConfig.delayRZero, memorySpeedConfig.delayGoZero
+		autoPressR97Enabled, autoPressRZeroEnabled = memorySpeedConfig.autoPressR97Enabled, memorySpeedConfig.autoPressRZeroEnabled
+		altFreezeEnabled = memorySpeedConfig.altFreezeEnabled
+	else
+		memorySpeedConfig.tweenSpeed, memorySpeedConfig.dodgeSpeed = TWEEN_SPEED, DODGE_SPEED
+		memorySpeedConfig.autoBaseY, memorySpeedConfig.baseY = autoBaseYEnabled, customBaseY
+		memorySpeedConfig.scanObstacle = scanObstacleEnabled
+		memorySpeedConfig.altSymbol = altSymbol
+		memorySpeedConfig.delayR97, memorySpeedConfig.delayGo97 = delayR97, delayGo97
+		memorySpeedConfig.delayRZero, memorySpeedConfig.delayGoZero = delayRZero, delayGoZero
+		memorySpeedConfig.autoPressR97Enabled, memorySpeedConfig.autoPressRZeroEnabled = autoPressR97Enabled, autoPressRZeroEnabled
+		memorySpeedConfig.altFreezeEnabled = altFreezeEnabled
+	end
 end
 
 local function loadSavedConfig()
-	local loadedT = memorySpeedConfig.tweenSpeed
-	local loadedD = memorySpeedConfig.dodgeSpeed
-	local loadedAutoBaseY = memorySpeedConfig.autoBaseY
-	local loadedBaseY = memorySpeedConfig.baseY
-	local loadedScan = memorySpeedConfig.scanObstacle
-	local loadedSymbol = memorySpeedConfig.altSymbol
-	local loadedDR97 = memorySpeedConfig.delayR97
-	local loadedDG97 = memorySpeedConfig.delayGo97
-	local loadedDRZero = memorySpeedConfig.delayRZero
-	local loadedDGZero = memorySpeedConfig.delayGoZero
-	local loadedPress97 = memorySpeedConfig.autoPressR97Enabled
-	local loadedPressZero = memorySpeedConfig.autoPressRZeroEnabled
+	syncConfigVars(true)
 	local cfgFile = getConfigFilePath()
-
 	if canReadFile() then
-		local okExists, exists = pcall(isfile, cfgFile)
-		if okExists and exists then
-			local okRead, raw = pcall(readfile, cfgFile)
-			if okRead and typeof(raw) == "string" and #raw > 0 then
-				local okDecode, data = pcall(function()
-					return HttpService:JSONDecode(raw)
-				end)
-				if okDecode and typeof(data) == "table" then
-					if tonumber(data.tweenSpeed) and tonumber(data.tweenSpeed) > 0 then
-						loadedT = tonumber(data.tweenSpeed)
-					end
-					if tonumber(data.dodgeSpeed) and tonumber(data.dodgeSpeed) > 0 then
-						loadedD = tonumber(data.dodgeSpeed)
-					end
-					if typeof(data.autoBaseY) == "boolean" then
-						loadedAutoBaseY = data.autoBaseY
-					end
-					if tonumber(data.baseY) then
-						loadedBaseY = tonumber(data.baseY)
-					end
-					if typeof(data.scanObstacle) == "boolean" then
-						loadedScan = data.scanObstacle
-					end
-					if role == "alt" then
-						if typeof(data.altSymbol) == "string" then
-							loadedSymbol = data.altSymbol
-						end
-						if tonumber(data.delayR97) and tonumber(data.delayR97) >= 0 then
-							loadedDR97 = tonumber(data.delayR97)
-						end
-						if tonumber(data.delayGo97) and tonumber(data.delayGo97) >= 0 then
-							loadedDG97 = tonumber(data.delayGo97)
-						end
-						if tonumber(data.delayRZero) and tonumber(data.delayRZero) >= 0 then
-							loadedDRZero = tonumber(data.delayRZero)
-						end
-						if tonumber(data.delayGoZero) and tonumber(data.delayGoZero) >= 0 then
-							loadedDGZero = tonumber(data.delayGoZero)
-						end
-						if typeof(data.autoPressR97Enabled) == "boolean" then
-							loadedPress97 = data.autoPressR97Enabled
-						end
-						if typeof(data.autoPressRZeroEnabled) == "boolean" then
-							loadedPressZero = data.autoPressRZeroEnabled
-						end
-					end
+		local okE, exists = pcall(isfile, cfgFile)
+		if okE and exists then
+			local okR, raw = pcall(readfile, cfgFile)
+			if okR and typeof(raw) == "string" and #raw > 0 then
+				local okD, d = pcall(HttpService.JSONDecode, HttpService, raw)
+				if okD and typeof(d) == "table" then
+					if tonumber(d.tweenSpeed) and tonumber(d.tweenSpeed) > 0 then TWEEN_SPEED = tonumber(d.tweenSpeed) end
+					if tonumber(d.dodgeSpeed) and tonumber(d.dodgeSpeed) > 0 then DODGE_SPEED = tonumber(d.dodgeSpeed) end
+					if typeof(d.autoBaseY) == "boolean" then autoBaseYEnabled = d.autoBaseY end
+					if tonumber(d.baseY) then customBaseY = tonumber(d.baseY) end
+					if typeof(d.scanObstacle) == "boolean" then scanObstacleEnabled = d.scanObstacle end
+					if typeof(d.altSymbol) == "string" then altSymbol = d.altSymbol end
+					if tonumber(d.delayR97) and tonumber(d.delayR97) >= 0 then delayR97 = tonumber(d.delayR97) end
+					if tonumber(d.delayGo97) and tonumber(d.delayGo97) >= 0 then delayGo97 = tonumber(d.delayGo97) end
+					if tonumber(d.delayRZero) and tonumber(d.delayRZero) >= 0 then delayRZero = tonumber(d.delayRZero) end
+					if tonumber(d.delayGoZero) and tonumber(d.delayGoZero) >= 0 then delayGoZero = tonumber(d.delayGoZero) end
+					if typeof(d.autoPressR97Enabled) == "boolean" then autoPressR97Enabled = d.autoPressR97Enabled end
+					if typeof(d.autoPressRZeroEnabled) == "boolean" then autoPressRZeroEnabled = d.autoPressRZeroEnabled end
+					if typeof(d.altFreezeEnabled) == "boolean" then altFreezeEnabled = d.altFreezeEnabled end
 				end
 			end
 		end
 	end
-
-	TWEEN_SPEED = loadedT
-	DODGE_SPEED = loadedD
-	autoBaseYEnabled = loadedAutoBaseY
-	customBaseY = loadedBaseY
-	scanObstacleEnabled = loadedScan
-	if role == "alt" then
-		altSymbol = loadedSymbol
-		delayR97 = loadedDR97
-		delayGo97 = loadedDG97
-		delayRZero = loadedDRZero
-		delayGoZero = loadedDGZero
-		autoPressR97Enabled = loadedPress97
-		autoPressRZeroEnabled = loadedPressZero
-	end
-
-	memorySpeedConfig.tweenSpeed = TWEEN_SPEED
-	memorySpeedConfig.dodgeSpeed = DODGE_SPEED
-	memorySpeedConfig.autoBaseY = autoBaseYEnabled
-	memorySpeedConfig.baseY = customBaseY
-	memorySpeedConfig.scanObstacle = scanObstacleEnabled
-	if role == "alt" then
-		memorySpeedConfig.altSymbol = altSymbol
-		memorySpeedConfig.delayR97 = delayR97
-		memorySpeedConfig.delayGo97 = delayGo97
-		memorySpeedConfig.delayRZero = delayRZero
-		memorySpeedConfig.delayGoZero = delayGoZero
-		memorySpeedConfig.autoPressR97Enabled = autoPressR97Enabled
-		memorySpeedConfig.autoPressRZeroEnabled = autoPressRZeroEnabled
-	end
+	syncConfigVars(false)
 end
 
 local function saveConfig()
-	memorySpeedConfig.tweenSpeed = TWEEN_SPEED
-	memorySpeedConfig.dodgeSpeed = DODGE_SPEED
-	memorySpeedConfig.autoBaseY = autoBaseYEnabled
-	memorySpeedConfig.baseY = customBaseY
-	memorySpeedConfig.scanObstacle = scanObstacleEnabled
-	if role == "alt" then
-		memorySpeedConfig.altSymbol = altSymbol
-		memorySpeedConfig.delayR97 = delayR97
-		memorySpeedConfig.delayGo97 = delayGo97
-		memorySpeedConfig.delayRZero = delayRZero
-		memorySpeedConfig.delayGoZero = delayGoZero
-		memorySpeedConfig.autoPressR97Enabled = autoPressR97Enabled
-		memorySpeedConfig.autoPressRZeroEnabled = autoPressRZeroEnabled
-	end
-	if canWriteFile() then
-		local cfgFile = getConfigFilePath()
-		pcall(function()
-			local payload = {
-				tweenSpeed = TWEEN_SPEED,
-				dodgeSpeed = DODGE_SPEED,
-				autoBaseY = autoBaseYEnabled,
-				baseY = customBaseY,
-				scanObstacle = scanObstacleEnabled,
-			}
-			if role == "alt" then
-				payload.altSymbol = altSymbol
-				payload.delayR97 = delayR97
-				payload.delayGo97 = delayGo97
-				payload.delayRZero = delayRZero
-				payload.delayGoZero = delayGoZero
-				payload.autoPressR97Enabled = autoPressR97Enabled
-				payload.autoPressRZeroEnabled = autoPressRZeroEnabled
-			end
-			writefile(cfgFile, HttpService:JSONEncode(payload))
-		end)
-	end
+	syncConfigVars(false)
+	if not canWriteFile() then return end
+	pcall(function()
+		local payload = {
+			tweenSpeed = TWEEN_SPEED, dodgeSpeed = DODGE_SPEED,
+			autoBaseY = autoBaseYEnabled, baseY = customBaseY, scanObstacle = scanObstacleEnabled,
+			altSymbol = altSymbol,
+			delayR97 = delayR97, delayGo97 = delayGo97,
+			delayRZero = delayRZero, delayGoZero = delayGoZero,
+			autoPressR97Enabled = autoPressR97Enabled, autoPressRZeroEnabled = autoPressRZeroEnabled,
+			altFreezeEnabled = altFreezeEnabled,
+		}
+		writefile(getConfigFilePath(), HttpService:JSONEncode(payload))
+	end)
 end
 
 loadSavedConfig()
 
 -- ==========================================
--- CHỐNG TAG & GỬI CHAT AN TOÀN (CHỈ ALT DÙNG PHẢN HỒI LỆNH)
+-- CHAT AN TOÀN (CHỈ ALT PHẢN HỒI LỆNH)
 -- ==========================================
+local ANTI_TAG_MAP = {
+	tspeed = "t_speed", dspeed = "d_speed", autobase_y = "auto_base_y",
+	basey = "base_y", toggle_scan = "toggle scan", ena_lowreset = "ena lowreset",
+	lowreset = "low_reset", cmd_ta = "cmd ta", cmd_tv = "cmd tv",
+	reset = "re_set", platform = "plat_form",
+}
+
 local function antiTagText(text)
 	if typeof(text) ~= "string" then return "" end
 	local cleaned = text:gsub("[%$#]", "")
-	cleaned = cleaned
-		:gsub("tspeed", "t_speed")
-		:gsub("dspeed", "d_speed")
-		:gsub("autobase_y", "auto_base_y")
-		:gsub("basey", "base_y")
-		:gsub("toggle_scan", "toggle scan")
-		:gsub("ena_lowreset", "ena lowreset")
-		:gsub("lowreset", "low_reset")
-		:gsub("cmd_ta", "cmd ta")
-		:gsub("cmd_tv", "cmd tv")
-		:gsub("reset", "re_set")
-		:gsub("platform", "plat_form")
+	for k, v in pairs(ANTI_TAG_MAP) do cleaned = cleaned:gsub(k, v) end
 	return cleaned
 end
 
@@ -365,36 +241,30 @@ local function sendRawChat(message)
 	if isUnloaded or typeof(message) ~= "string" or #message == 0 then return end
 	pcall(function()
 		if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
-			local general = TextChatService:FindFirstChild("TextChannels")
-				and (TextChatService.TextChannels:FindFirstChild("RBXGeneral") or TextChatService.TextChannels:GetChildren()[1])
-			if general and general:IsA("TextChannel") then
-				general:SendAsync(message)
-			end
+			local tc = TextChatService:FindFirstChild("TextChannels")
+			local ch = tc and (tc:FindFirstChild("RBXGeneral") or tc:GetChildren()[1])
+			if ch and ch:IsA("TextChannel") then ch:SendAsync(message) end
 		end
 	end)
 	pcall(function()
-		local chatEvents = game:GetService("ReplicatedStorage"):FindFirstChild("DefaultChatSystemChatEvents")
-		local sayMsg = chatEvents and chatEvents:FindFirstChild("SayMessageRequest")
-		if sayMsg then sayMsg:FireServer(message, "All") end
+		local ev = game:GetService("ReplicatedStorage"):FindFirstChild("DefaultChatSystemChatEvents")
+		local req = ev and ev:FindFirstChild("SayMessageRequest")
+		if req then req:FireServer(message, "All") end
 	end)
 end
 
 local function sendAntiTagChat(rawText)
-	if role ~= "alt" then return end
-	sendRawChat(antiTagText(rawText))
+	if role == "alt" then sendRawChat(antiTagText(rawText)) end
 end
 
 -- ==========================================
--- TRẠNG THÁI NHÂN VẬT & ANIMATION
+-- TRẠNG THÁI NHÂN VẬT & FREEZE
 -- ==========================================
-local function getHrp(char)
-	return char and char:FindFirstChild("HumanoidRootPart")
-end
+local function getHrp(char) return char and char:FindFirstChild("HumanoidRootPart") end
 
 local function isAliveChar(char)
 	if isUnloaded or not char or not char.Parent then return false end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	local hrp = getHrp(char)
+	local hum, hrp = char:FindFirstChildOfClass("Humanoid"), getHrp(char)
 	return hum and hrp and hum.Parent and hrp.Parent and hum:GetState() ~= Enum.HumanoidStateType.Dead
 end
 
@@ -403,10 +273,8 @@ local function zeroCharacterVelocity(char)
 	for _, obj in ipairs(char:GetDescendants()) do
 		if obj:IsA("BasePart") then
 			pcall(function()
-				obj.AssemblyLinearVelocity = Vector3.zero
-				obj.AssemblyAngularVelocity = Vector3.zero
-				obj.Velocity = Vector3.zero
-				obj.RotVelocity = Vector3.zero
+				obj.AssemblyLinearVelocity, obj.AssemblyAngularVelocity = Vector3.zero, Vector3.zero
+				obj.Velocity, obj.RotVelocity = Vector3.zero, Vector3.zero
 			end)
 		end
 	end
@@ -415,51 +283,30 @@ end
 local function clearMovers(hrp)
 	if not hrp then return end
 	for _, child in ipairs(hrp:GetChildren()) do
-		if child.Name == "SkyMoveAlign" or child.Name == "SkyMoveAttachment" or child:IsA("BodyMover") or child:IsA("LinearVelocity") or child:IsA("AngularVelocity") or child:IsA("VectorForce") or child:IsA("AlignPosition") or child:IsA("AlignOrientation") then
+		if child.Name == "SkyMoveAlign" or child.Name == "SkyMoveAttachment" or child:IsA("BodyMover")
+			or child:IsA("LinearVelocity") or child:IsA("AngularVelocity") or child:IsA("VectorForce")
+			or child:IsA("AlignPosition") or child:IsA("AlignOrientation") then
 			child:Destroy()
 		end
-	end
-end
-
-local function resetAnimateScript(char)
-	if not char then return end
-	local animScript = char:FindFirstChild("Animate")
-	if animScript and animScript:IsA("LocalScript") then
-		pcall(function()
-			animScript.Disabled = true
-			task.defer(function()
-				if animScript and animScript.Parent then
-					animScript.Disabled = false
-				end
-			end)
-		end)
 	end
 end
 
 local function restoreCharacterState(char)
 	if not char then return end
 	local hrp = getHrp(char)
-	if hrp and hrp:IsA("BasePart") then
-		clearMovers(hrp)
-		hrp.Anchored = false
-	end
-
+	if hrp and hrp:IsA("BasePart") then clearMovers(hrp); hrp.Anchored = false end
 	zeroCharacterVelocity(char)
-
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	if hum and hum:GetState() ~= Enum.HumanoidStateType.Dead then
-		hum.Sit = false
-		hum.PlatformStand = false
-		hum.AutoRotate = true
+		hum.Sit, hum.PlatformStand, hum.AutoRotate = false, false, true
 		pcall(function()
-			hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
-			hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, true)
-			hum:SetStateEnabled(Enum.HumanoidStateType.GettingUp, true)
-			hum:SetStateEnabled(Enum.HumanoidStateType.Running, true)
-			hum:SetStateEnabled(Enum.HumanoidStateType.RunningNoPhysics, true)
-			hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
-			hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
-			hum:SetStateEnabled(Enum.HumanoidStateType.Climbing, true)
+			for _, st in ipairs({
+				Enum.HumanoidStateType.FallingDown, Enum.HumanoidStateType.Ragdoll, Enum.HumanoidStateType.GettingUp,
+				Enum.HumanoidStateType.Running, Enum.HumanoidStateType.RunningNoPhysics, Enum.HumanoidStateType.Freefall,
+				Enum.HumanoidStateType.Jumping, Enum.HumanoidStateType.Climbing,
+			}) do
+				hum:SetStateEnabled(st, true)
+			end
 			hum:ChangeState(Enum.HumanoidStateType.GettingUp)
 			task.defer(function()
 				if hum and hum.Parent and hum:GetState() ~= Enum.HumanoidStateType.Dead then
@@ -467,18 +314,20 @@ local function restoreCharacterState(char)
 				end
 			end)
 		end)
-		resetAnimateScript(char)
+		local anim = char:FindFirstChild("Animate")
+		if anim and anim:IsA("LocalScript") then
+			pcall(function()
+				anim.Disabled = true
+				task.defer(function() if anim and anim.Parent then anim.Disabled = false end end)
+			end)
+		end
 	end
 end
 
--- ==========================================
--- FREEZE
--- ==========================================
 local function stopFreeze()
 	if freezeRenderConn then freezeRenderConn:Disconnect(); freezeRenderConn = nil end
 	if freezeHeartConn then freezeHeartConn:Disconnect(); freezeHeartConn = nil end
 	frozenCFrame = nil
-
 	local char = LocalPlayer.Character
 	if char then
 		local hum = char:FindFirstChildOfClass("Humanoid")
@@ -495,12 +344,11 @@ local function stopFreeze()
 end
 
 local function lockRootInPlace()
-	if isUnloaded then return end
+	if isUnloaded or not frozenCFrame then return end
 	local char = LocalPlayer.Character
 	local hrp = getHrp(char)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not hrp or not frozenCFrame then return end
-
+	if not hrp then return end
 	if hum then
 		hum.PlatformStand = false
 		pcall(function()
@@ -508,45 +356,31 @@ local function lockRootInPlace()
 			hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
 		end)
 	end
-
 	clearMovers(hrp)
 	hrp.Anchored = true
 	zeroCharacterVelocity(char)
-
-	if (hrp.Position - frozenCFrame.Position).Magnitude > 0.05 then
-		hrp.CFrame = frozenCFrame
-	end
+	if (hrp.Position - frozenCFrame.Position).Magnitude > 0.05 then hrp.CFrame = frozenCFrame end
 end
 
 local function startFreezeAtCurrentSpot(hrp, overridePos)
 	stopFreeze()
 	if isUnloaded or not hrp or not hrp.Parent then return end
-
 	local basePos = overridePos or hrp.Position
 	frozenCFrame = CFrame.lookAt(basePos, basePos + hrp.CFrame.LookVector)
 	lockRootInPlace()
-
-	freezeRenderConn = RunService.RenderStepped:Connect(function()
+	local function onStep()
 		if isUnloaded or not frozenCFrame then stopFreeze(); return end
 		lockRootInPlace()
-	end)
-
-	freezeHeartConn = RunService.Heartbeat:Connect(function()
-		if isUnloaded or not frozenCFrame then stopFreeze(); return end
-		lockRootInPlace()
-	end)
+	end
+	freezeRenderConn = RunService.RenderStepped:Connect(onStep)
+	freezeHeartConn = RunService.Heartbeat:Connect(onStep)
 end
 
 -- ==========================================
--- QUÉT TRÊN ĐẦU & TÌM HƯỚNG NGANG HƯỚNG VỀ ĐÍCH
+-- QUÉT VẬT CẢN & TWEEN DI CHUYỂN
 -- ==========================================
-local cachedRayParams = nil
-local cachedRayChar = nil
-
 local function getRayParams(char)
-	if cachedRayParams and cachedRayChar == char then
-		return cachedRayParams
-	end
+	if cachedRayParams and cachedRayChar == char then return cachedRayParams end
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	local ignore = {}
@@ -555,47 +389,27 @@ local function getRayParams(char)
 		if plr.Character then table.insert(ignore, plr.Character) end
 	end
 	params.FilterDescendantsInstances = ignore
-	cachedRayParams = params
-	cachedRayChar = char
+	cachedRayParams, cachedRayChar = params, char
 	return params
-end
-
-local function isBlockingPart(part)
-	if not part or not part:IsA("BasePart") then return false end
-	if part.CanCollide == false then return false end
-	return true
 end
 
 local function rayHitsObstacle(origin, dirVec, char)
 	local res = workspace:Raycast(origin, dirVec, getRayParams(char))
-	return res and isBlockingPart(res.Instance) or false
+	return res and res.Instance and res.Instance:IsA("BasePart") and res.Instance.CanCollide or false
 end
 
 local function hasOverheadObstacleEarly(currChar, currRoot)
 	if not scanObstacleEnabled then return false end
-	local base = currRoot.Position
-	local upVec = Vector3.new(0, OVERHEAD_SCAN_STUDS, 0)
-	local offsets = {
-		Vector3.zero,
-		Vector3.new(6, 0, 0),
-		Vector3.new(-6, 0, 0),
-		Vector3.new(0, 0, 6),
-		Vector3.new(0, 0, -6),
-	}
-
-	for _, off in ipairs(offsets) do
-		if rayHitsObstacle(base + off, upVec, currChar) then
-			return true
-		end
+	local base, upVec = currRoot.Position, Vector3.new(0, OVERHEAD_SCAN_STUDS, 0)
+	for _, off in ipairs({ Vector3.zero, Vector3.new(6, 0, 0), Vector3.new(-6, 0, 0), Vector3.new(0, 0, 6), Vector3.new(0, 0, -6) }) do
+		if rayHitsObstacle(base + off, upVec, currChar) then return true end
 	end
-
 	return false
 end
 
 local function isHorizontalPathClear(originPos, dirUnit, dist, char)
-	for _, yOffset in ipairs({ -4, 0, 20, 45 }) do
-		local rayOrigin = Vector3.new(originPos.X, originPos.Y + yOffset, originPos.Z)
-		if rayHitsObstacle(rayOrigin, dirUnit * dist, char) then
+	for _, yOff in ipairs({ -4, 0, 20, 45 }) do
+		if rayHitsObstacle(Vector3.new(originPos.X, originPos.Y + yOff, originPos.Z), dirUnit * dist, char) then
 			return false
 		end
 	end
@@ -603,117 +417,73 @@ local function isHorizontalPathClear(originPos, dirUnit, dist, char)
 end
 
 local function findClearHorizontalDodgePos(currentPos, dist, char, goalPos)
-	local toGoalFlat = Vector3.new((goalPos and goalPos.X or currentPos.X) - currentPos.X, 0, (goalPos and goalPos.Z or currentPos.Z) - currentPos.Z)
-	local hasGoalDir = toGoalFlat.Magnitude > 1
-	local goalDir = hasGoalDir and toGoalFlat.Unit or Vector3.new(0, 0, -1)
+	local flat = Vector3.new((goalPos and goalPos.X or currentPos.X) - currentPos.X, 0, (goalPos and goalPos.Z or currentPos.Z) - currentPos.Z)
+	local hasDir = flat.Magnitude > 1
+	local goalDir = hasDir and flat.Unit or Vector3.new(0, 0, -1)
+	local bestPos, bestScore = nil, -math.huge
 
-	local bestPos = nil
-	local bestScore = -math.huge
-	local steps = 36
-
-	for i = 0, steps - 1 do
-		local angle = (i / steps) * math.pi * 2
-		local dir = Vector3.new(math.cos(angle), 0, math.sin(angle)).Unit
+	for i = 0, 35 do
+		local ang = (i / 36) * math.pi * 2
+		local dir = Vector3.new(math.cos(ang), 0, math.sin(ang)).Unit
 		if isHorizontalPathClear(currentPos, dir, dist, char) then
-			local candPos = Vector3.new(
-				currentPos.X + dir.X * dist,
-				currentPos.Y,
-				currentPos.Z + dir.Z * dist
-			)
-			local alignScore = hasGoalDir and dir:Dot(goalDir) or 0
-			local distToGoal = goalPos and Vector3.new(goalPos.X - candPos.X, 0, goalPos.Z - candPos.Z).Magnitude or 0
-			local score = alignScore * 200 - distToGoal * 0.25
-			if score > bestScore then
-				bestScore = score
-				bestPos = candPos
-			end
+			local cand = Vector3.new(currentPos.X + dir.X * dist, currentPos.Y, currentPos.Z + dir.Z * dist)
+			local dGoal = goalPos and Vector3.new(goalPos.X - cand.X, 0, goalPos.Z - cand.Z).Magnitude or 0
+			local score = (hasDir and dir:Dot(goalDir) or 0) * 200 - dGoal * 0.25
+			if score > bestScore then bestScore, bestPos = score, cand end
 		end
 	end
-
-	if bestPos then
-		return bestPos
-	end
-
-	return Vector3.new(
-		currentPos.X + goalDir.X * math.min(dist, 90),
-		currentPos.Y,
-		currentPos.Z + goalDir.Z * math.min(dist, 90)
-	)
+	return bestPos or Vector3.new(currentPos.X + goalDir.X * math.min(dist, 90), currentPos.Y, currentPos.Z + goalDir.Z * math.min(dist, 90))
 end
 
--- ==========================================
--- DI CHUYỂN BẰNG TWEEN CHIA NẤC NHỎ
--- ==========================================
 local function cancelActiveMove()
 	moveToken += 1
 	activeMoveSequence = false
-	if activeTween then
-		pcall(function() activeTween:Cancel() end)
-		activeTween = nil
-	end
+	if activeTween then pcall(function() activeTween:Cancel() end); activeTween = nil end
 	local hrp = getHrp(LocalPlayer.Character)
 	if hrp then clearMovers(hrp) end
 end
 
 local function tweenSubStep(subTargetPos, speed, myToken, onStepCheck, finalGoalPos)
-	local char = LocalPlayer.Character
-	local hrp = getHrp(char)
+	local char, hrp = LocalPlayer.Character, getHrp(LocalPlayer.Character)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not isAliveChar(char) or not hrp or not hum then return false, false end
 
 	hrp.Anchored = false
 	clearMovers(hrp)
-
-	local deltaVec = subTargetPos - hrp.Position
-	local dist = deltaVec.Magnitude
-	if dist <= 0.5 then
+	local delta = subTargetPos - hrp.Position
+	if delta.Magnitude <= 0.5 then
 		hrp.CFrame = CFrame.lookAt(subTargetPos, subTargetPos + hrp.CFrame.LookVector)
 		return true, false
 	end
 
 	local safeSpeed = math.max(speed or TWEEN_SPEED, 1)
-	local duration = math.max(dist / safeSpeed, 0.025)
-	local goalCFrame = CFrame.lookAt(subTargetPos, subTargetPos + hrp.CFrame.LookVector)
-	local velDir = deltaVec.Unit * math.min(safeSpeed, 120)
+	local duration = math.max(delta.Magnitude / safeSpeed, 0.025)
+	local goalCf = CFrame.lookAt(subTargetPos, subTargetPos + hrp.CFrame.LookVector)
+	local velDir = delta.Unit * math.min(safeSpeed, 120)
 
-	local tween = TweenService:Create(
-		hrp,
-		TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
-		{ CFrame = goalCFrame }
-	)
+	local tween = TweenService:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out), { CFrame = goalCf })
 	activeTween = tween
-
 	local completed = false
-	local doneConn = tween.Completed:Connect(function()
-		completed = true
-	end)
-
+	local doneConn = tween.Completed:Connect(function() completed = true end)
 	tween:Play()
 
-	local elapsed = 0
-	local scanAccum = SCAN_INTERVAL
-	while not completed and not isUnloaded and activeMoveSequence and (moveToken == myToken) do
-		local c = LocalPlayer.Character
-		local r = getHrp(c)
+	local elapsed, scanAccum = 0, SCAN_INTERVAL
+	while not completed and not isUnloaded and activeMoveSequence and moveToken == myToken do
+		local c, r = LocalPlayer.Character, getHrp(LocalPlayer.Character)
 		local h = c and c:FindFirstChildOfClass("Humanoid")
 		if not c or not c.Parent or not r or not r.Parent or not h or h:GetState() == Enum.HumanoidStateType.Dead then
-			pcall(function() tween:Cancel() end)
-			doneConn:Disconnect()
+			pcall(function() tween:Cancel() end); doneConn:Disconnect()
 			if activeTween == tween then activeTween = nil end
 			return false, false
 		end
-
-		pcall(function()
-			r.AssemblyLinearVelocity = velDir
-		end)
+		pcall(function() r.AssemblyLinearVelocity = velDir end)
 
 		if onStepCheck then
-			scanAccum += elapsed == 0 and SCAN_INTERVAL or 0
+			if elapsed == 0 then scanAccum += SCAN_INTERVAL end
 			while scanAccum >= SCAN_INTERVAL do
 				scanAccum -= SCAN_INTERVAL
 				if onStepCheck(c, r, finalGoalPos or subTargetPos) then
-					pcall(function() tween:Cancel() end)
-					doneConn:Disconnect()
+					pcall(function() tween:Cancel() end); doneConn:Disconnect()
 					if activeTween == tween then activeTween = nil end
 					zeroCharacterVelocity(c)
 					return false, true
@@ -722,37 +492,25 @@ local function tweenSubStep(subTargetPos, speed, myToken, onStepCheck, finalGoal
 		end
 
 		local dt = RunService.Heartbeat:Wait()
-		elapsed += dt
-		scanAccum += dt
-		if elapsed > duration + 1.2 then
-			break
-		end
+		elapsed += dt; scanAccum += dt
+		if elapsed > duration + 1.2 then break end
 	end
 
 	doneConn:Disconnect()
 	if activeTween == tween then activeTween = nil end
-
 	if isUnloaded or not activeMoveSequence or moveToken ~= myToken then
 		pcall(function() tween:Cancel() end)
 		return false, false
 	end
-
 	local finalRoot = getHrp(LocalPlayer.Character)
-	if finalRoot then
-		finalRoot.CFrame = goalCFrame
-		pcall(function()
-			finalRoot.AssemblyLinearVelocity = Vector3.zero
-		end)
-	end
+	if finalRoot then finalRoot.CFrame = goalCf; pcall(function() finalRoot.AssemblyLinearVelocity = Vector3.zero end) end
 	return true, false
 end
 
 local function tweenSingleSegment(targetPos, myToken, onStepCheck, customSpeed)
 	if isUnloaded or not activeMoveSequence or moveToken ~= myToken then return false, false end
-	local char = LocalPlayer.Character
-	local hrp = getHrp(char)
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not isAliveChar(char) or not hrp or not hum then return false, false end
+	local char, hrp = LocalPlayer.Character, getHrp(LocalPlayer.Character)
+	if not isAliveChar(char) or not hrp then return false, false end
 
 	local startPos = hrp.Position
 	local totalDist = (targetPos - startPos).Magnitude
@@ -764,130 +522,59 @@ local function tweenSingleSegment(targetPos, myToken, onStepCheck, customSpeed)
 
 	local stepCount = math.max(1, math.ceil(totalDist / STEP_STUDS))
 	local speed = math.max(customSpeed or TWEEN_SPEED, 1)
-
 	for i = 1, stepCount do
-		if isUnloaded or not activeMoveSequence or moveToken ~= myToken then
-			return false, false
-		end
-		local alpha = i / stepCount
-		local subTarget = startPos:Lerp(targetPos, alpha)
-		local ok, hitObstacle = tweenSubStep(subTarget, speed, myToken, onStepCheck, targetPos)
-		if hitObstacle then
-			return false, true
-		end
-		if not ok then
-			return false, false
-		end
-		if role == "alt" and i < stepCount then
-			task.wait(0.015)
-		end
+		if isUnloaded or not activeMoveSequence or moveToken ~= myToken then return false, false end
+		local ok, hitObstacle = tweenSubStep(startPos:Lerp(targetPos, i / stepCount), speed, myToken, onStepCheck, targetPos)
+		if hitObstacle then return false, true end
+		if not ok then return false, false end
+		if role == "alt" and i < stepCount then task.wait(0.015) end
 	end
-
 	zeroCharacterVelocity(LocalPlayer.Character)
 	return true, false
 end
 
 local function climbOrMoveYSegment(targetY, myToken)
-	while not isUnloaded and activeMoveSequence and (moveToken == myToken) do
-		local c = LocalPlayer.Character
-		local r = getHrp(c)
+	while not isUnloaded and activeMoveSequence and moveToken == myToken do
+		local c, r = LocalPlayer.Character, getHrp(LocalPlayer.Character)
 		if not c or not r then return false end
 		if math.abs(r.Position.Y - targetY) <= 1.5 then return true end
-
-		local goalPos = Vector3.new(r.Position.X, targetY, r.Position.Z)
-		if not tweenSingleSegment(goalPos, myToken, nil, TWEEN_SPEED) then
-			return false
-		end
+		if not tweenSingleSegment(Vector3.new(r.Position.X, targetY, r.Position.Z), myToken, nil, TWEEN_SPEED) then return false end
 	end
 	return false
 end
 
-local function isCustomBaseYActive()
-	return autoBaseYEnabled and (tonumber(customBaseY) ~= nil)
-end
-
+local function isCustomBaseYActive() return autoBaseYEnabled and tonumber(customBaseY) ~= nil end
 local function getComputedSkyGoalY(startY, targetY)
-	if isCustomBaseYActive() then
-		return tonumber(customBaseY)
-	end
-	return math.max(startY + CLIMB_EXTRA_STUDS, targetY)
+	return isCustomBaseYActive() and tonumber(customBaseY) or math.max(startY + CLIMB_EXTRA_STUDS, targetY)
 end
-
 local function canScanAtAltitude(currY, startBaseY, scanThresholdY)
-	if not scanObstacleEnabled then return false end
-	local minSafeY = math.max(scanThresholdY, startBaseY + GROUND_SAFE_LIFT_STUDS)
-	return currY > minSafeY
+	return scanObstacleEnabled and currY > math.max(scanThresholdY, startBaseY + GROUND_SAFE_LIFT_STUDS)
 end
 
 local function climbToSkyWithThirdHeightScan(startBaseY, targetY, finalTargetPos, myToken)
 	local scanThresholdY = startBaseY / 3
 	local minScanY = math.max(scanThresholdY, startBaseY + GROUND_SAFE_LIFT_STUDS)
-	local useFixedBaseY = isCustomBaseYActive()
+	local useFixed = isCustomBaseYActive()
 
-	if useFixedBaseY then
-		local dodgeCount = 0
-		while not isUnloaded and activeMoveSequence and (moveToken == myToken) do
-			local c = LocalPlayer.Character
-			local r = getHrp(c)
-			if not c or not r then return false end
-			if math.abs(r.Position.Y - targetY) <= 1.5 then return true end
-
-			local shouldScanOverhead = scanObstacleEnabled and (dodgeCount < MAX_DODGE_RETRIES) and (r.Position.Y < targetY) and (r.Position.Y > minScanY)
-			local ok, hitObstacle = tweenSingleSegment(
-				Vector3.new(r.Position.X, targetY, r.Position.Z),
-				myToken,
-				shouldScanOverhead and function(currChar, currRoot)
-					return canScanAtAltitude(currRoot.Position.Y, startBaseY, scanThresholdY) and hasOverheadObstacleEarly(currChar, currRoot)
-				end or nil,
-				TWEEN_SPEED
-			)
-
-			if ok then return true end
-			if not hitObstacle then return false end
-
-			dodgeCount += 1
-			local cNow = LocalPlayer.Character
-			local rNow = getHrp(cNow)
-			if not cNow or not rNow then return false end
-
-			local dodgePos = findClearHorizontalDodgePos(rNow.Position, DODGE_HORIZONTAL_STUDS, cNow, finalTargetPos)
-			if not tweenSingleSegment(dodgePos, myToken, nil, DODGE_SPEED) then
-				return false
-			end
-		end
-		return false
-	end
-
-	if not scanObstacleEnabled then
-		return climbOrMoveYSegment(targetY, myToken)
-	end
-
-	if targetY > minScanY then
-		while not isUnloaded and activeMoveSequence and (moveToken == myToken) do
-			local c = LocalPlayer.Character
-			local r = getHrp(c)
+	if not useFixed then
+		if not scanObstacleEnabled then return climbOrMoveYSegment(targetY, myToken) end
+		if targetY <= minScanY then return climbOrMoveYSegment(targetY, myToken) end
+		while not isUnloaded and activeMoveSequence and moveToken == myToken do
+			local c, r = LocalPlayer.Character, getHrp(LocalPlayer.Character)
 			if not c or not r then return false end
 			if r.Position.Y >= minScanY - 1.5 then break end
-
-			local goalThresholdPos = Vector3.new(r.Position.X, minScanY, r.Position.Z)
-			if not tweenSingleSegment(goalThresholdPos, myToken, nil, TWEEN_SPEED) then
-				return false
-			end
+			if not tweenSingleSegment(Vector3.new(r.Position.X, minScanY, r.Position.Z), myToken, nil, TWEEN_SPEED) then return false end
 		end
-	else
-		return climbOrMoveYSegment(targetY, myToken)
 	end
 
-	if isUnloaded or not activeMoveSequence or moveToken ~= myToken then return false end
-
 	local dodgeCount = 0
-	while not isUnloaded and activeMoveSequence and (moveToken == myToken) do
-		local c = LocalPlayer.Character
-		local r = getHrp(c)
+	while not isUnloaded and activeMoveSequence and moveToken == myToken do
+		local c, r = LocalPlayer.Character, getHrp(LocalPlayer.Character)
 		if not c or not r then return false end
-		if r.Position.Y >= targetY - 1.5 then return true end
+		if useFixed and math.abs(r.Position.Y - targetY) <= 1.5 then return true end
+		if not useFixed and r.Position.Y >= targetY - 1.5 then return true end
 
-		local allowScan = scanObstacleEnabled and (dodgeCount < MAX_DODGE_RETRIES)
+		local allowScan = scanObstacleEnabled and dodgeCount < MAX_DODGE_RETRIES and (not useFixed or (r.Position.Y < targetY and r.Position.Y > minScanY))
 		local ok, hitObstacle = tweenSingleSegment(
 			Vector3.new(r.Position.X, targetY, r.Position.Z),
 			myToken,
@@ -896,97 +583,60 @@ local function climbToSkyWithThirdHeightScan(startBaseY, targetY, finalTargetPos
 			end or nil,
 			TWEEN_SPEED
 		)
-
 		if ok then return true end
 		if not hitObstacle then return false end
 
 		dodgeCount += 1
-		local cNow = LocalPlayer.Character
-		local rNow = getHrp(cNow)
+		local cNow, rNow = LocalPlayer.Character, getHrp(LocalPlayer.Character)
 		if not cNow or not rNow then return false end
-
 		local dodgePos = findClearHorizontalDodgePos(rNow.Position, DODGE_HORIZONTAL_STUDS, cNow, finalTargetPos)
-		if not tweenSingleSegment(dodgePos, myToken, nil, DODGE_SPEED) then
-			return false
-		end
-
-		local nextClimbY = getComputedSkyGoalY(rNow.Position.Y, targetY)
-		if not climbOrMoveYSegment(nextClimbY, myToken) then
-			return false
-		end
+		if not tweenSingleSegment(dodgePos, myToken, nil, DODGE_SPEED) then return false end
+		if not useFixed and not climbOrMoveYSegment(getComputedSkyGoalY(rNow.Position.Y, targetY), myToken) then return false end
 	end
-
 	return false
 end
 
 local function moveViaSkyToTarget(targetPos, onComplete)
 	if isUnloaded then return end
-	local char = LocalPlayer.Character
-	local hrp = getHrp(char)
+	local char, hrp = LocalPlayer.Character, getHrp(LocalPlayer.Character)
 	if not isAliveChar(char) or not hrp then return end
 
 	cancelActiveMove()
 	stopFreeze()
-
 	local myToken = moveToken
 	activeMoveSequence = true
 
 	task.spawn(function()
-		local function cleanupFail()
+		local function fail()
 			if moveToken == myToken then activeMoveSequence = false end
 			restoreCharacterState(LocalPlayer.Character)
 		end
-
-		local function abortIfDone()
-			if isUnloaded or moveToken ~= myToken then
-				cleanupFail()
-				return true
-			end
+		local function doneOrAbort()
+			if isUnloaded or moveToken ~= myToken then fail(); return true end
 			return false
 		end
 
-		local startPos = hrp.Position
-		local skyGoalY = getComputedSkyGoalY(startPos.Y, targetPos.Y)
-		if not climbToSkyWithThirdHeightScan(startPos.Y, skyGoalY, targetPos, myToken) then
-			cleanupFail()
-			return
-		end
-		if abortIfDone() then return end
-
+		local skyGoalY = getComputedSkyGoalY(hrp.Position.Y, targetPos.Y)
+		if not climbToSkyWithThirdHeightScan(hrp.Position.Y, skyGoalY, targetPos, myToken) or doneOrAbort() then fail(); return end
 		local curRoot = getHrp(LocalPlayer.Character)
 		local cruiseY = isCustomBaseYActive() and tonumber(customBaseY) or (curRoot and curRoot.Position.Y or skyGoalY)
-		local aboveTargetPos = Vector3.new(targetPos.X, cruiseY, targetPos.Z)
-		if not tweenSingleSegment(aboveTargetPos, myToken, nil, TWEEN_SPEED) then
-			cleanupFail()
-			return
-		end
-		if abortIfDone() then return end
-
-		if not tweenSingleSegment(targetPos, myToken, nil, TWEEN_SPEED) then
-			cleanupFail()
-			return
-		end
-		if abortIfDone() then return end
+		if not tweenSingleSegment(Vector3.new(targetPos.X, cruiseY, targetPos.Z), myToken, nil, TWEEN_SPEED) or doneOrAbort() then fail(); return end
+		if not tweenSingleSegment(targetPos, myToken, nil, TWEEN_SPEED) or doneOrAbort() then fail(); return end
 
 		activeMoveSequence = false
-		local finalChar = LocalPlayer.Character
-		local finalRoot = getHrp(finalChar)
+		local finalChar, finalRoot = LocalPlayer.Character, getHrp(LocalPlayer.Character)
 		if finalChar and finalRoot then
 			finalRoot.CFrame = CFrame.lookAt(targetPos, targetPos + finalRoot.CFrame.LookVector)
 			zeroCharacterVelocity(finalChar)
 			if onComplete then onComplete(finalChar, finalRoot, targetPos) end
-			if not frozenCFrame then
-				restoreCharacterState(finalChar)
-			end
+			if not frozenCFrame then restoreCharacterState(finalChar) end
 		end
 	end)
 end
 
 local function getTargetStandPos()
-	if customSetPoint then
-		return customSetPoint
-	end
-	if role == "owner" and selectedListIndex and savedPositionList[selectedListIndex] and savedPositionList[selectedListIndex].pos then
+	if customSetPoint then return customSetPoint end
+	if isOwner and selectedListIndex and savedPositionList[selectedListIndex] and savedPositionList[selectedListIndex].pos then
 		return savedPositionList[selectedListIndex].pos
 	end
 	local hrp = getHrp(LocalPlayer.Character)
@@ -994,46 +644,27 @@ local function getTargetStandPos()
 end
 
 -- ==========================================
--- KILL FARM (OWNER): BAY NÉ VẬT CẢN -> FREEZE -> KÍCH HOẠT TOOL/SKILL ẢO
+-- KILL FARM (OWNER) & DI CHUYỂN
 -- ==========================================
 local function stopKillFarm(unfreeze)
-	isKillFarm = false
-	killFarmThread = nil
-	local char = LocalPlayer.Character
-	if char then
-		for _, tool in ipairs(char:GetChildren()) do
-			if tool:IsA("Tool") then
-				pcall(function()
-					tool:Deactivate()
-				end)
-			end
+	isKillFarm, killFarmThread = false, nil
+	if LocalPlayer.Character then
+		for _, t in ipairs(LocalPlayer.Character:GetChildren()) do
+			if t:IsA("Tool") then pcall(function() t:Deactivate() end) end
 		end
 	end
-	if unfreeze ~= false then
-		stopFreeze()
-	end
-end
-
-local function fireVirtualM1()
-	local char = LocalPlayer.Character
-	if not isAliveChar(char) then return end
-
-	for _, item in ipairs(char:GetChildren()) do
-		if item:IsA("Tool") then
-			pcall(function()
-				item:Activate()
-			end)
-		end
-	end
+	if unfreeze ~= false then stopFreeze() end
 end
 
 local function startKillFarmLoop()
 	if killFarmThread then return end
 	killFarmThread = task.spawn(function()
-		while not isUnloaded and role == "owner" and isKillFarm do
+		while not isUnloaded and isOwner and isKillFarm do
 			local c = LocalPlayer.Character
 			if isAliveChar(c) then
-				fireVirtualM1()
+				for _, item in ipairs(c:GetChildren()) do
+					if item:IsA("Tool") then pcall(function() item:Activate() end) end
+				end
 			end
 			task.wait(M1_SPAM_INTERVAL)
 		end
@@ -1042,62 +673,56 @@ local function startKillFarmLoop()
 end
 
 local function toggleKillFarm(enabled)
-	if isUnloaded or role ~= "owner" then return end
-	if not enabled then
-		stopKillFarm(true)
-		return
-	end
-
-	local char = LocalPlayer.Character
-	local hrp = getHrp(char)
+	if isUnloaded or not isOwner then return end
+	if not enabled then stopKillFarm(true); return end
+	local char, hrp = LocalPlayer.Character, getHrp(LocalPlayer.Character)
 	if not isAliveChar(char) or not hrp then return end
 
-	isKillFarm = true
-	respawnMovePending = false
-	isActive = false
-	if refreshActionButtonText then refreshActionButtonText() end
-
+	isKillFarm, respawnMovePending, isActive = true, false, false
+	callUiRefresh("action")
 	moveViaSkyToTarget(getTargetStandPos(), function(finalChar, root, landedPos)
-		if isUnloaded or role ~= "owner" or not isKillFarm then
-			return
-		end
+		if isUnloaded or not isOwner or not isKillFarm then return end
 		startFreezeAtCurrentSpot(root, landedPos)
 		zeroCharacterVelocity(finalChar)
 		startKillFarmLoop()
 	end)
 end
 
--- ==========================================
--- HÀNH ĐỘNG BAY TỚI VỊ TRÍ / BAY VỀ VỊ TRÍ CŨ
--- ==========================================
 local function goUpToPlatform()
 	if isUnloaded then return end
-	local char = LocalPlayer.Character
-	local hrp = getHrp(char)
+	local char, hrp = LocalPlayer.Character, getHrp(LocalPlayer.Character)
 	if not isAliveChar(char) or not hrp then return end
-
 	if not savedOriginCFrame then savedOriginCFrame = hrp.CFrame end
-
-	local dest = getTargetStandPos()
-	moveViaSkyToTarget(dest, function(finalChar, root, landedPos)
-		if role == "alt" then startFreezeAtCurrentSpot(root, landedPos) end
+	moveViaSkyToTarget(getTargetStandPos(), function(finalChar, root, landedPos)
+		if role == "alt" and altFreezeEnabled then
+			startFreezeAtCurrentSpot(root, landedPos)
+		else
+			restoreCharacterState(finalChar)
+		end
 		zeroCharacterVelocity(finalChar)
 	end)
 end
 
 local function goBackToOrigin()
 	if isUnloaded then return end
-	local char = LocalPlayer.Character
-	local hrp = getHrp(char)
+	local char, hrp = LocalPlayer.Character, getHrp(LocalPlayer.Character)
 	if not isAliveChar(char) or not hrp then return end
-
 	stopFreeze()
 	local backPos = savedOriginCFrame and savedOriginCFrame.Position or hrp.Position
-
 	moveViaSkyToTarget(backPos, function(finalChar)
 		zeroCharacterVelocity(finalChar)
 		savedOriginCFrame = nil
 	end)
+end
+
+local function stopAltFlows()
+	if role ~= "alt" then return end
+	low97FlowToken += 1
+	zeroHpFlowToken += 1
+	pendingLowResetDelayForZeroHp = false
+	lowResetBusy, zeroHpPressBusy, respawnMovePending = false, false, false
+	cancelActiveMove()
+	stopFreeze()
 end
 
 -- ==========================================
@@ -1107,14 +732,11 @@ local function pressKeyR()
 	if isUnloaded then return end
 	pcall(function()
 		if typeof(keypress) == "function" and typeof(keyrelease) == "function" then
-			keypress(0x52)
-			task.wait(0.08)
-			keyrelease(0x52)
+			keypress(0x52); task.wait(0.08); keyrelease(0x52)
 		elseif typeof(keytap) == "function" then
 			keytap(0x52)
 		end
 	end)
-
 	pcall(function()
 		if VirtualInputManager then
 			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.R, false, game)
@@ -1124,99 +746,78 @@ local function pressKeyR()
 	end)
 end
 
-local function waitForRespawnAndGoUp(myFlowToken, goDelay, tokenTableName)
+local function waitForRespawnAndGoUp(myFlowToken, goDelay, mode)
 	local waitGo = math.max(tonumber(goDelay) or 0, 0)
-	if waitGo > 0 then
-		task.wait(waitGo)
-	end
-	if isUnloaded or role ~= "alt" then return end
-	if tokenTableName == "low97" and low97FlowToken ~= myFlowToken then return end
-	if tokenTableName == "zero" and zeroHpFlowToken ~= myFlowToken then return end
+	if waitGo > 0 then task.wait(waitGo) end
+	if not isFlowValid(mode, myFlowToken) then return end
 
 	local readyElapsed = 0
-	while not isUnloaded and role == "alt" do
-		if tokenTableName == "low97" and low97FlowToken ~= myFlowToken then return end
-		if tokenTableName == "zero" and zeroHpFlowToken ~= myFlowToken then return end
+	while isFlowValid(mode, myFlowToken) do
 		local c = LocalPlayer.Character
-		if isAliveChar(c) and getHrp(c) then
-			break
-		end
+		if isAliveChar(c) and getHrp(c) then break end
 		readyElapsed += task.wait(0.1)
 		if readyElapsed >= 8 then break end
 	end
 
-	if isUnloaded or role ~= "alt" then return end
-	if tokenTableName == "low97" and low97FlowToken ~= myFlowToken then return end
-	if tokenTableName == "zero" and zeroHpFlowToken ~= myFlowToken then return end
+	if not isFlowValid(mode, myFlowToken) then return end
 	respawnMovePending = false
 	goUpToPlatform()
 end
 
 local function forceResetCharacter(char)
 	if not char then return end
-	cancelActiveMove()
-	stopFreeze()
-
+	cancelActiveMove(); stopFreeze()
 	local hum = char:FindFirstChildOfClass("Humanoid")
-	pcall(function()
-		if hum then
-			hum.Health = 0
-			hum:ChangeState(Enum.HumanoidStateType.Dead)
-		end
-	end)
+	pcall(function() if hum then hum.Health = 0; hum:ChangeState(Enum.HumanoidStateType.Dead) end end)
 	pcall(function() char:BreakJoints() end)
 end
 
 local function triggerManualResetByCommand()
 	if isUnloaded or role ~= "alt" or manualResetBusy then return end
 	manualResetBusy = true
-
 	task.spawn(function()
 		pcall(function()
 			forceResetCharacter(LocalPlayer.Character)
 			task.wait(math.max(tonumber(delayRZero) or DEFAULT_DELAY_R_ZERO, 0) + 0.5)
-			if isUnloaded or role ~= "alt" then return end
-			pressKeyR()
+			if not isUnloaded and role == "alt" then pressKeyR() end
 		end)
 		manualResetBusy = false
 	end)
 end
 
--- Nút 1: Reset khi máu <= 97; nếu bật tự ấn R thì chờ delayR97 -> ấn R -> chờ delayGo97 -> bay; nếu tắt tự ấn R thì chỉ chờ delayGo97 -> bay
+local function runResetFlow(mode, pressREnabled, rDelay, goDelay, myToken, char)
+	if mode == "low97" then
+		forceResetCharacter(char or LocalPlayer.Character)
+		if not isFlowValid("low97", myToken) then return end
+	elseif mode == "zero" and isAutoReset97 and pendingLowResetDelayForZeroHp then
+		pendingLowResetDelayForZeroHp = false
+		task.wait(1)
+		if not isFlowValid("zero", myToken) then return end
+	end
+
+	if pressREnabled then
+		local waitR = math.max(tonumber(rDelay) or 0, 0)
+		if waitR > 0 then task.wait(waitR) end
+		if not isFlowValid(mode, myToken) or not pressREnabled then return end
+		pressKeyR()
+	end
+	waitForRespawnAndGoUp(myToken, goDelay, mode)
+end
+
 local function triggerLowHpResetOnly(char)
 	if isUnloaded or role ~= "alt" or not isAutoReset97 or lowResetBusy then return end
 	lowResetBusy = true
 	low97FlowToken += 1
 	local my97Token = low97FlowToken
-
-	if isAutoReset97 then
-		pendingLowResetDelayForZeroHp = true
-	end
+	pendingLowResetDelayForZeroHp = true
 
 	task.spawn(function()
-		pcall(function()
-			forceResetCharacter(char or LocalPlayer.Character)
-			if isUnloaded or role ~= "alt" or not isAutoReset97 or low97FlowToken ~= my97Token then return end
-
-			if autoPressR97Enabled then
-				local waitR = math.max(tonumber(delayR97) or 0, 0)
-				if waitR > 0 then
-					task.wait(waitR)
-				end
-				if not isUnloaded and role == "alt" and isAutoReset97 and autoPressR97Enabled and low97FlowToken == my97Token then
-					pressKeyR()
-					waitForRespawnAndGoUp(my97Token, delayGo97, "low97")
-				end
-			else
-				waitForRespawnAndGoUp(my97Token, delayGo97, "low97")
-			end
-		end)
+		pcall(runResetFlow, "low97", autoPressR97Enabled, delayR97, delayGo97, my97Token, char)
 		task.wait(0.25)
 		lowResetBusy = false
 	end)
 end
 
--- Nút 2: Khi HP = 0, nếu bật tự ấn R thì chờ delayRZero (+1s nếu Nút 1 vừa gọi reset) -> ấn R -> chờ delayGoZero -> bay; nếu tắt tự ấn R thì chỉ chờ (+1s nếu có) + delayGoZero -> bay
 local function triggerAutoResetZeroFlow(char)
 	if isUnloaded or role ~= "alt" or not isAutoPressROnZeroHp then return end
 	zeroHpFlowToken += 1
@@ -1224,32 +825,9 @@ local function triggerAutoResetZeroFlow(char)
 	zeroHpPressBusy = true
 
 	task.spawn(function()
-		local okFlow, errFlow = pcall(function()
-			if isAutoReset97 and pendingLowResetDelayForZeroHp then
-				pendingLowResetDelayForZeroHp = false
-				task.wait(1)
-				if isUnloaded or role ~= "alt" or not isAutoPressROnZeroHp or zeroHpFlowToken ~= myToken then return end
-			end
-
-			if autoPressRZeroEnabled then
-				local waitR = math.max(tonumber(delayRZero) or 0, 0)
-				if waitR > 0 then
-					task.wait(waitR)
-				end
-				if isUnloaded or role ~= "alt" or not isAutoPressROnZeroHp or not autoPressRZeroEnabled or zeroHpFlowToken ~= myToken then return end
-
-				pressKeyR()
-				waitForRespawnAndGoUp(myToken, delayGoZero, "zero")
-			else
-				waitForRespawnAndGoUp(myToken, delayGoZero, "zero")
-			end
-		end)
-		if not okFlow then
-			warn("[SkyPlatform ZeroHp Flow]", errFlow)
-		end
-		if zeroHpFlowToken == myToken then
-			zeroHpPressBusy = false
-		end
+		local okFlow, errFlow = pcall(runResetFlow, "zero", autoPressRZeroEnabled, delayRZero, delayGoZero, myToken, char)
+		if not okFlow then warn("[SkyPlatform ZeroHp Flow]", errFlow) end
+		if zeroHpFlowToken == myToken then zeroHpPressBusy = false end
 	end)
 end
 
@@ -1259,17 +837,14 @@ local function stopHp97Watcher()
 end
 
 local function getFallbackHpIfHumanoidUnchanged(char, hum)
-	if not char or not hum or hum.Health < hum.MaxHealth - 0.5 then
-		return nil
-	end
+	if not char or not hum or hum.Health < hum.MaxHealth - 0.5 then return nil end
 	local function scanContainer(container)
 		if not container then return nil end
 		for k, v in pairs(container:GetAttributes()) do
 			if typeof(v) == "number" then
 				local lk = string.lower(tostring(k))
 				if (lk == "hp" or lk == "health" or string.find(lk, "currhealth", 1, true) or string.find(lk, "currhp", 1, true))
-					and not string.find(lk, "max", 1, true)
-					and v > 0 and v <= 97 then
+					and not string.find(lk, "max", 1, true) and v > 0 and v <= 97 then
 					return v
 				end
 			end
@@ -1278,8 +853,7 @@ local function getFallbackHpIfHumanoidUnchanged(char, hum)
 			if child:IsA("NumberValue") or child:IsA("IntValue") then
 				local ln = string.lower(child.Name)
 				if (ln == "hp" or ln == "health" or string.find(ln, "currhealth", 1, true) or string.find(ln, "currhp", 1, true))
-					and not string.find(ln, "max", 1, true)
-					and child.Value > 0 and child.Value <= 97 then
+					and not string.find(ln, "max", 1, true) and child.Value > 0 and child.Value <= 97 then
 					return child.Value
 				end
 			end
@@ -1292,35 +866,25 @@ end
 attachHp97Watcher = function(char)
 	stopHp97Watcher()
 	if isUnloaded or role ~= "alt" or not isAutoReset97 then return end
-
 	local targetChar = char or LocalPlayer.Character
 	local hum = targetChar and (targetChar:FindFirstChildOfClass("Humanoid") or targetChar:WaitForChild("Humanoid", 5))
 	if isUnloaded then return end
 
 	local function checkHp(hp)
 		if isUnloaded or role ~= "alt" or not isAutoReset97 or lowResetBusy then return end
-		if typeof(hp) == "number" and hp <= 97 then
-			triggerLowHpResetOnly(LocalPlayer.Character or targetChar)
-		end
+		if typeof(hp) == "number" and hp <= 97 then triggerLowHpResetOnly(LocalPlayer.Character or targetChar) end
 	end
 
-	if hum then
-		checkHp(hum.Health)
-		hpWatchConn = hum.HealthChanged:Connect(checkHp)
-	end
-
+	if hum then checkHp(hum.Health); hpWatchConn = hum.HealthChanged:Connect(checkHp) end
 	hp97HeartbeatConn = RunService.Heartbeat:Connect(function()
 		if isUnloaded or role ~= "alt" or not isAutoReset97 or lowResetBusy then return end
 		local curChar = LocalPlayer.Character
 		local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
 		if curHum and curHum.Parent then
-			if curHum.Health <= 97 then
-				checkHp(curHum.Health)
+			if curHum.Health <= 97 then checkHp(curHum.Health)
 			elseif curHum:GetState() ~= Enum.HumanoidStateType.Dead then
 				local altHp = getFallbackHpIfHumanoidUnchanged(curChar, curHum)
-				if altHp then
-					checkHp(altHp)
-				end
+				if altHp then checkHp(altHp) end
 			end
 		end
 	end)
@@ -1330,26 +894,21 @@ attachZeroHpRWatcher = function(char)
 	if zeroHpWatchConn then zeroHpWatchConn:Disconnect(); zeroHpWatchConn = nil end
 	if zeroHpDiedConn then zeroHpDiedConn:Disconnect(); zeroHpDiedConn = nil end
 	if isUnloaded or role ~= "alt" or not char then return end
-
 	local hum = char:WaitForChild("Humanoid", 10)
 	if isUnloaded or not hum then return end
 
-	local lastZeroTriggerTick = 0
+	local lastTrigger = 0
 	local function checkZeroHp(hp)
-		if isUnloaded or role ~= "alt" or not isAutoPressROnZeroHp then return end
-		if hp <= 0 then
-			local now = os.clock()
-			if now - lastZeroTriggerTick < 1.2 then return end
-			lastZeroTriggerTick = now
-			triggerAutoResetZeroFlow(char)
-		end
+		if isUnloaded or role ~= "alt" or not isAutoPressROnZeroHp or hp > 0 then return end
+		local now = os.clock()
+		if now - lastTrigger < 1.2 then return end
+		lastTrigger = now
+		triggerAutoResetZeroFlow(char)
 	end
 
 	checkZeroHp(hum.Health)
 	zeroHpWatchConn = hum.HealthChanged:Connect(checkZeroHp)
-	zeroHpDiedConn = hum.Died:Connect(function()
-		checkZeroHp(0)
-	end)
+	zeroHpDiedConn = hum.Died:Connect(function() checkZeroHp(0) end)
 end
 
 local function setLowResetEnabled(enabled)
@@ -1357,14 +916,12 @@ local function setLowResetEnabled(enabled)
 	isAutoReset97 = enabled and true or false
 	if isAutoReset97 then
 		respawnMovePending = false
-		if refreshReset97ButtonText then refreshReset97ButtonText() end
+		callUiRefresh("reset97")
 		attachHp97Watcher(LocalPlayer.Character)
 	else
-		low97FlowToken += 1
-		stopHp97Watcher()
-		pendingLowResetDelayForZeroHp = false
-		lowResetBusy = false
-		if refreshReset97ButtonText then refreshReset97ButtonText() end
+		low97FlowToken += 1; stopHp97Watcher()
+		pendingLowResetDelayForZeroHp, lowResetBusy = false, false
+		callUiRefresh("reset97")
 	end
 end
 
@@ -1373,56 +930,59 @@ local function setZeroHpPressREnabled(enabled)
 	isAutoPressROnZeroHp = enabled and true or false
 	if isAutoPressROnZeroHp then
 		respawnMovePending = false
-		if refreshZeroHpRButtonText then refreshZeroHpRButtonText() end
+		callUiRefresh("zeroR")
 		if LocalPlayer.Character then attachZeroHpRWatcher(LocalPlayer.Character) end
 	else
 		zeroHpFlowToken += 1
-		pendingLowResetDelayForZeroHp = false
-		zeroHpPressBusy = false
-		if refreshZeroHpRButtonText then refreshZeroHpRButtonText() end
+		pendingLowResetDelayForZeroHp, zeroHpPressBusy = false, false
+		callUiRefresh("zeroR")
 	end
 end
 
 local function setPressR97Toggle(enabled)
 	if isUnloaded or role ~= "alt" then return end
 	autoPressR97Enabled = enabled and true or false
-	if not autoPressR97Enabled then
-		low97FlowToken += 1
-	end
+	if not autoPressR97Enabled then low97FlowToken += 1 end
 	saveConfig()
-	if refreshPressR97ToggleText then refreshPressR97ToggleText() end
+	callUiRefresh("pressR97")
 end
 
 local function setPressRZeroToggle(enabled)
 	if isUnloaded or role ~= "alt" then return end
 	autoPressRZeroEnabled = enabled and true or false
-	if not autoPressRZeroEnabled then
-		zeroHpFlowToken += 1
-		zeroHpPressBusy = false
+	if not autoPressRZeroEnabled then zeroHpFlowToken += 1; zeroHpPressBusy = false end
+	saveConfig()
+	callUiRefresh("pressRZero")
+end
+
+local function setAltFreezeToggle(enabled)
+	if isUnloaded or role ~= "alt" then return end
+	altFreezeEnabled = enabled and true or false
+	if not altFreezeEnabled then
+		stopFreeze()
+		restoreCharacterState(LocalPlayer.Character)
 	end
 	saveConfig()
-	if refreshPressRZeroToggleText then refreshPressRZeroToggleText() end
+	callUiRefresh("altFreeze")
 end
 
 local function setAutoBaseYState(enabled)
 	if isUnloaded then return end
 	autoBaseYEnabled = enabled and true or false
 	saveConfig()
-	if refreshAutoBaseYButtonText then refreshAutoBaseYButtonText() end
+	callUiRefresh("autoBaseY")
 end
 
 local function setScanObstacleState(enabled)
 	if isUnloaded then return end
 	scanObstacleEnabled = enabled and true or false
 	saveConfig()
-	if refreshScanButtonText then refreshScanButtonText() end
+	callUiRefresh("scan")
 end
 
 -- ==========================================
--- GỌI VỊ TRÍ KÈM KÝ HIỆU (OWNER -> ALT)
+-- GỌI VỊ TRÍ & LỆNH CHAT (OWNER -> ALT)
 -- ==========================================
-local CALL_PREFIX = "__SP_CALL__:"
-
 local function normalizeSymbol(s)
 	return string.lower(((tostring(s or "")):match("^%s*(.-)%s*$") or ""))
 end
@@ -1435,44 +995,53 @@ local function parseCallMessage(msg)
 	local slotStr, symStr, xStr, yStr, zStr = string.match(body, "^([^:]*):([^:]*):([%-+%d%.]+),([%-+%d%.]+),([%-+%d%.]+)")
 	local nx, ny, nz = tonumber(xStr), tonumber(yStr), tonumber(zStr)
 	if not nx or not ny or not nz then return nil end
-	return {
-		slotIndex = tonumber(slotStr) or 0,
-		symbol = symStr or "",
-		pos = Vector3.new(nx, ny, nz),
-	}
+	return { slotIndex = tonumber(slotStr) or 0, symbol = symStr or "", pos = Vector3.new(nx, ny, nz) }
 end
 
 local function sendSelectedPointWithSymbol(slotIdx, symText)
-	if isUnloaded or role ~= "owner" then return end
+	if isUnloaded or not isOwner then return end
 	local entry = savedPositionList[slotIdx]
 	if not entry or not entry.pos then return end
 	local cleanSym = ((tostring(symText or "")):match("^%s*(.-)%s*$") or ""):gsub(":", "")
-	local payload = string.format("%s%d:%s:%.2f,%.2f,%.2f", CALL_PREFIX, slotIdx, cleanSym, entry.pos.X, entry.pos.Y, entry.pos.Z)
-	sendRawChat(payload)
+	sendRawChat(string.format("%s%d:%s:%.2f,%.2f,%.2f", CALL_PREFIX, slotIdx, cleanSym, entry.pos.X, entry.pos.Y, entry.pos.Z))
 end
 
-local function announceCommandsEN()
+local function announceCommands(isEN)
 	if role ~= "alt" then return end
-	local lines = {
-		"Commands: re (reset + R), tspeed:{num} (save), dspeed:{num} (save), autobase_y (toggle + save), basey:{num} (cruise Y + save), toggle_scan",
-		"More commands: ena_lowreset (HP<=97 reset only), go (tween to set pos), upd (update), cmd_ta (EN), cmd_tv (VI)"
+	local lines = isEN and {
+		"Commands: re, stop, tspeed:{num}, dspeed:{num}, autobase_y, basey:{num}, toggle_scan, tfreeze",
+		"More: r97:{s}, go97:{s}, r0:{s}, go0:{s}, tr97, tr0, ena_lowreset, go, upd, cmd_ta, cmd_tv",
+	} or {
+		"Lenh: re, stop, tspeed:{so}, dspeed:{so}, autobase_y, basey:{so}, toggle_scan, tfreeze",
+		"Them: r97:{s}, go97:{s}, r0:{s}, go0:{s}, tr97, tr0, ena_lowreset, go, upd, cmd_ta, cmd_tv",
 	}
-	for _, line in ipairs(lines) do
-		sendAntiTagChat(line)
-		task.wait(0.85)
-	end
+	for _, line in ipairs(lines) do sendAntiTagChat(line); task.wait(0.85) end
 end
 
-local function announceCommandsVI()
-	if role ~= "alt" then return end
-	local lines = {
-		"Lenh: re (reset + an R), tspeed:{so} (luu), dspeed:{so} (luu), autobase_y (bat tat + luu), basey:{so} (luu), toggle_scan (bat tat quet)",
-		"Them lenh: ena_lowreset (HP<=97 chi reset), go (bay den vi tri set), upd (update), cmd_ta (TA), cmd_tv (TV)"
-	}
-	for _, line in ipairs(lines) do
-		sendAntiTagChat(line)
-		task.wait(0.85)
+local function applyNonNegDelay(lower, prefix, label, setter)
+	local val = lower:match("^" .. prefix .. "%s*:?%s*([%d%.]+)$")
+	if not val then return false end
+	local num = tonumber(val)
+	if num and num >= 0 then
+		setter(num); saveConfig(); callUiRefresh("altInputs")
+		sendAntiTagChat(string.format("%s set to %g and saved", label, num))
+	else
+		sendAntiTagChat("Invalid " .. label)
 	end
+	return true
+end
+
+local function applyPositiveSpeed(lower, prefix, label, setter)
+	local val = lower:match("^" .. prefix .. "%s*:?%s*([%d%.]+)$")
+	if not val then return false end
+	local num = tonumber(val)
+	if num and num > 0 then
+		setter(num); saveConfig(); callUiRefresh("altInputs")
+		sendAntiTagChat(string.format("%s set to %g and saved", label, num))
+	else
+		sendAntiTagChat("Invalid " .. label)
+	end
+	return true
 end
 
 local function handleOwnerChatCommand(rawMsg)
@@ -1481,57 +1050,50 @@ local function handleOwnerChatCommand(rawMsg)
 	local lower = string.lower(msg)
 
 	if lower == "$re" then
-		sendAntiTagChat("Resetting and waiting before pressing R")
-		triggerManualResetByCommand()
-		return
-	end
-
-	local tValStr = lower:match("^%$tspeed%s*:?%s*([%d%.]+)$")
-	if tValStr then
-		local num = tonumber(tValStr)
-		if num and num > 0 then
-			TWEEN_SPEED = num
-			saveConfig()
-			if refreshAltInputsText then refreshAltInputsText() end
-			sendAntiTagChat(string.format("Tween speed set to %g and saved", TWEEN_SPEED))
-		else
-			sendAntiTagChat("Invalid tween speed value")
-		end
-		return
-	end
-
-	local dValStr = lower:match("^%$dspeed%s*:?%s*([%d%.]+)$")
-	if dValStr then
-		local num = tonumber(dValStr)
-		if num and num > 0 then
-			DODGE_SPEED = num
-			saveConfig()
-			if refreshAltInputsText then refreshAltInputsText() end
-			sendAntiTagChat(string.format("Dodge speed set to %g and saved", DODGE_SPEED))
-		else
-			sendAntiTagChat("Invalid dodge speed value")
-		end
-		return
-	end
-
-	if lower == "$autobase_y" then
+		sendAntiTagChat("Resetting and waiting before pressing R"); triggerManualResetByCommand(); return
+	elseif lower == "$stop" then
+		stopAltFlows(); sendAntiTagChat("Stopped active flow and unfrozen"); return
+	elseif lower == "$autobase_y" then
 		setAutoBaseYState(not autoBaseYEnabled)
-		if autoBaseYEnabled then
-			local yInfo = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "not set"
-			sendAntiTagChat(string.format("auto_base_y enabled and saved (cruise Y: %s)", yInfo))
-		else
-			sendAntiTagChat("auto_base_y disabled and saved (using auto climb Y)")
-		end
+		sendAntiTagChat(autoBaseYEnabled and ("auto_base_y enabled (cruise Y: " .. (tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "not set") .. ")") or "auto_base_y disabled")
 		return
+	elseif lower == "$toggle_scan" then
+		setScanObstacleState(not scanObstacleEnabled)
+		sendAntiTagChat(scanObstacleEnabled and "Obstacle scan enabled" or "Obstacle scan disabled"); return
+	elseif lower == "$tfreeze" then
+		setAltFreezeToggle(not altFreezeEnabled)
+		sendAntiTagChat("Alt freeze: " .. (altFreezeEnabled and "ON" or "OFF")); return
+	elseif lower == "$ena_lowreset" then
+		setLowResetEnabled(true); sendAntiTagChat("Low HP reset enabled: HP <= 97 resets character"); return
+	elseif lower == "$tr97" then
+		setPressR97Toggle(not autoPressR97Enabled)
+		sendAntiTagChat("Auto press R (Btn 1): " .. (autoPressR97Enabled and "ON" or "OFF")); return
+	elseif lower == "$tr0" then
+		setPressRZeroToggle(not autoPressRZeroEnabled)
+		sendAntiTagChat("Auto press R (Btn 2): " .. (autoPressRZeroEnabled and "ON" or "OFF")); return
+	elseif lower == "$go" then
+		stopKillFarm(true); respawnMovePending = false
+		if not isButtonMode then isActive = true; callUiRefresh("action") end
+		sendAntiTagChat("Moving to set position with obstacle dodge"); goUpToPlatform(); return
+	elseif lower == "$upd" then
+		sendAntiTagChat("Updating script now")
+		if triggerAutoUpdate then triggerAutoUpdate(nil) end; return
+	elseif lower == "$cmd_ta" or lower == "$cmd_tv" then
+		task.spawn(announceCommands, lower == "$cmd_ta"); return
 	end
 
-	local bValStr = lower:match("^%$basey%s*:?%s*([%-+%d%.]+)$")
-	if bValStr then
-		local num = tonumber(bValStr)
+	if applyPositiveSpeed(lower, "%$tspeed", "Tween speed", function(n) TWEEN_SPEED = n end) then return end
+	if applyPositiveSpeed(lower, "%$dspeed", "Dodge speed", function(n) DODGE_SPEED = n end) then return end
+	if applyNonNegDelay(lower, "%$r97", "Delay R 1", function(n) delayR97 = n end) then return end
+	if applyNonNegDelay(lower, "%$go97", "Delay Bay 1", function(n) delayGo97 = n end) then return end
+	if applyNonNegDelay(lower, "%$r0", "Delay R 2", function(n) delayRZero = n end) then return end
+	if applyNonNegDelay(lower, "%$go0", "Delay Bay 2", function(n) delayGoZero = n end) then return end
+
+	local bVal = lower:match("^%$basey%s*:?%s*([%-+%d%.]+)$")
+	if bVal then
+		local num = tonumber(bVal)
 		if num then
-			customBaseY = num
-			saveConfig()
-			if refreshAltInputsText then refreshAltInputsText() end
+			customBaseY = num; saveConfig(); callUiRefresh("altInputs")
 			sendAntiTagChat(string.format("base_y cruise height set to %g and saved", customBaseY))
 		else
 			sendAntiTagChat("Invalid base_y value")
@@ -1539,132 +1101,54 @@ local function handleOwnerChatCommand(rawMsg)
 		return
 	end
 
-	if lower == "$toggle_scan" then
-		setScanObstacleState(not scanObstacleEnabled)
-		sendAntiTagChat(scanObstacleEnabled and "Obstacle scan enabled and saved" or "Obstacle scan disabled and saved")
-		return
-	end
-
-	if lower == "$ena_lowreset" then
-		setLowResetEnabled(true)
-		sendAntiTagChat("Low HP reset enabled: HP <= 97 resets character")
-		return
-	end
-
-	if lower == "$go" then
-		stopKillFarm(true)
-		respawnMovePending = false
-		if not isButtonMode then
-			isActive = true
-			if refreshActionButtonText then refreshActionButtonText() end
-		end
-		sendAntiTagChat("Moving to set position with obstacle dodge")
-		goUpToPlatform()
-		return
-	end
-
-	if lower == "$upd" then
-		sendAntiTagChat("Updating script now")
-		if triggerAutoUpdate then
-			triggerAutoUpdate(nil)
-		end
-		return
-	end
-
-	if lower == "$cmd_ta" then
-		task.spawn(announceCommandsEN)
-		return
-	end
-
-	if lower == "$cmd_tv" then
-		task.spawn(announceCommandsVI)
-		return
-	end
-
 	local callData = parseCallMessage(msg)
-	if callData then
-		local mySymNorm = normalizeSymbol(altSymbol)
-		local incomingSymNorm = normalizeSymbol(callData.symbol)
-		if mySymNorm ~= "" and incomingSymNorm == mySymNorm then
-			customSetPoint = callData.pos
-			matchedCallSymbol = callData.symbol
-			matchedCallIndex = callData.slotIndex
-			if refreshAltStatusLabel then refreshAltStatusLabel() end
-		end
+	if callData and normalizeSymbol(altSymbol) ~= "" and normalizeSymbol(callData.symbol) == normalizeSymbol(altSymbol) then
+		customSetPoint, matchedCallSymbol, matchedCallIndex = callData.pos, callData.symbol, callData.slotIndex
+		callUiRefresh("altStatus")
 	end
 end
 
 if role == "alt" then
 	pcall(function()
-		trackConn(TextChatService.MessageReceived:Connect(function(msg)
+		trackConn(TextChatService.MessageReceived:Connect(function(m)
 			if isUnloaded then return end
-			local text = msg.Text
-			local senderName = msg.TextSource and msg.TextSource.Name or nil
-			local sender = msg.TextSource and Players:GetPlayerByUserId(msg.TextSource.UserId)
-			if (sender and sender.Name == OwnerName) or (senderName == OwnerName) then
-				handleOwnerChatCommand(text)
-			end
+			local sName = m.TextSource and m.TextSource.Name or nil
+			local sender = m.TextSource and Players:GetPlayerByUserId(m.TextSource.UserId)
+			if (sender and sender.Name == OwnerName) or sName == OwnerName then handleOwnerChatCommand(m.Text) end
 		end))
 	end)
-
 	trackConn(Players.PlayerChatted:Connect(function(_, sender, message)
-		if isUnloaded then return end
-		if sender and sender.Name == OwnerName then
-			handleOwnerChatCommand(message)
-		end
+		if not isUnloaded and sender and sender.Name == OwnerName then handleOwnerChatCommand(message) end
 	end))
 end
 
--- SET ở owner: chỉ lưu vị trí vào list & file, KHÔNG nhắn lên chat
 local function setPointOnly()
-	if isUnloaded or role ~= "owner" then return end
-	local char = LocalPlayer.Character
-	if not isAliveChar(char) then return end
-	local hrp = getHrp(char)
-	if not hrp then return end
-	local pos = hrp.Position
-
-	table.insert(savedPositionList, {
-		label = string.format("Pos #%d", #savedPositionList + 1),
-		pos = pos,
-	})
+	if isUnloaded or not isOwner then return end
+	local char, hrp = LocalPlayer.Character, getHrp(LocalPlayer.Character)
+	if not isAliveChar(char) or not hrp then return end
+	table.insert(savedPositionList, { label = "Pos #" .. (#savedPositionList + 1), pos = hrp.Position })
 	selectedListIndex = #savedPositionList
-	customSetPoint = pos
-
-	reindexSavedPoints()
-	saveOwnerPointsToFile()
-	if rebuildSavedListUI then rebuildSavedListUI() end
+	reindexSavedPoints(); saveOwnerPointsToFile(); callUiRefresh("ownerList")
 end
 
--- Xóa vị trí đang chọn trong list
 local function deleteSelectedPoint()
-	if isUnloaded or role ~= "owner" then return end
-	if not selectedListIndex or not savedPositionList[selectedListIndex] then return end
-
+	if isUnloaded or not isOwner or not selectedListIndex or not savedPositionList[selectedListIndex] then return end
 	table.remove(savedPositionList, selectedListIndex)
-	reindexSavedPoints()
-	saveOwnerPointsToFile()
-	if rebuildSavedListUI then rebuildSavedListUI() end
+	reindexSavedPoints(); saveOwnerPointsToFile(); callUiRefresh("ownerList")
 end
 
 -- ==========================================
--- THEO DÕI CHẾT & RESPAWN
+-- CHẾT / RESPAWN, UNLOAD & UPDATE
 -- ==========================================
 local function hookCharacter(char)
 	if isUnloaded then return end
-	stopFreeze()
-	attachHp97Watcher(char)
-	attachZeroHpRWatcher(char)
-
+	stopFreeze(); attachHp97Watcher(char); attachZeroHpRWatcher(char)
 	local hum = char:WaitForChild("Humanoid", 10)
 	if not isUnloaded and hum then
 		hum.Died:Connect(function()
 			if isUnloaded then return end
-			stopKillFarm(false)
-			cancelActiveMove()
-			stopFreeze()
-
-			if role == "alt" and (not isAutoPressROnZeroHp) and (not isButtonMode) and isActive and savedOriginCFrame then
+			stopKillFarm(false); cancelActiveMove(); stopFreeze()
+			if role == "alt" and not isAutoPressROnZeroHp and not isButtonMode and isActive and savedOriginCFrame then
 				respawnMovePending = true
 			end
 		end)
@@ -1676,52 +1160,31 @@ if LocalPlayer.Character then hookCharacter(LocalPlayer.Character) end
 trackConn(LocalPlayer.CharacterAdded:Connect(function(newChar)
 	if isUnloaded then return end
 	hookCharacter(newChar)
-
-	if role == "alt" and (not isAutoPressROnZeroHp) and (not isButtonMode) and isActive and respawnMovePending and savedOriginCFrame then
+	if role == "alt" and not isAutoPressROnZeroHp and not isButtonMode and isActive and respawnMovePending and savedOriginCFrame then
 		respawnMovePending = false
-		local hrp = newChar:WaitForChild("HumanoidRootPart", 10)
-		local hum = newChar:WaitForChild("Humanoid", 10)
+		local hrp, hum = newChar:WaitForChild("HumanoidRootPart", 10), newChar:WaitForChild("Humanoid", 10)
 		if not isUnloaded and hrp and hum then
 			local elapsed = 0
-			while not isUnloaded and hum:GetState() == Enum.HumanoidStateType.Dead and elapsed < 3 do
-				elapsed += task.wait(0.05)
-			end
+			while not isUnloaded and hum:GetState() == Enum.HumanoidStateType.Dead and elapsed < 3 do elapsed += task.wait(0.05) end
 			if isUnloaded then return end
 			task.wait(0.25)
 			if isUnloaded then return end
 			moveViaSkyToTarget(savedOriginCFrame.Position, function(finalChar)
-				zeroCharacterVelocity(finalChar)
-				savedOriginCFrame = nil
+				zeroCharacterVelocity(finalChar); savedOriginCFrame = nil
 			end)
 		end
 	end
 end))
 
--- ==========================================
--- UNLOAD & TỰ ĐỘNG CHECK + UPDATE TỪ GITHUB
--- ==========================================
 local function unloadScript()
 	if isUnloaded then return end
 	isUnloaded = true
-	isActive = false
-	isAutoReset97 = false
-	isAutoPressROnZeroHp = false
-	isKillFarm = false
-	killFarmThread = nil
-	manualResetBusy = false
-	lowResetBusy = false
-	zeroHpPressBusy = false
-	pendingLowResetDelayForZeroHp = false
-	respawnMovePending = false
-	low97FlowToken += 1
-	zeroHpFlowToken += 1
-	cachedRayParams = nil
-	cachedRayChar = nil
+	isActive, isAutoReset97, isAutoPressROnZeroHp, isKillFarm = false, false, false, false
+	killFarmThread, manualResetBusy, lowResetBusy, zeroHpPressBusy, pendingLowResetDelayForZeroHp, respawnMovePending = nil, false, false, false, false, false
+	low97FlowToken += 1; zeroHpFlowToken += 1
+	cachedRayParams, cachedRayChar = nil, nil
 
-	cancelActiveMove()
-	stopFreeze()
-	restoreCharacterState(LocalPlayer.Character)
-
+	cancelActiveMove(); stopFreeze(); restoreCharacterState(LocalPlayer.Character)
 	stopHp97Watcher()
 	if zeroHpWatchConn then zeroHpWatchConn:Disconnect(); zeroHpWatchConn = nil end
 	if zeroHpDiedConn then zeroHpDiedConn:Disconnect(); zeroHpDiedConn = nil end
@@ -1730,148 +1193,160 @@ local function unloadScript()
 
 	if activeGui and activeGui.Parent then pcall(function() activeGui:Destroy() end) end
 	activeGui = nil
-
-	local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
-	local existingGui = playerGui and playerGui:FindFirstChild("SkyPlatformControlGui")
-	if existingGui then pcall(function() existingGui:Destroy() end) end
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local existing = pg and pg:FindFirstChild("SkyPlatformControlGui")
+	if existing then pcall(function() existing:Destroy() end) end
 
 	customSetPoint, matchedCallSymbol, matchedCallIndex, savedOriginCFrame = nil, "", nil, nil
-	refreshActionButtonText, refreshReset97ButtonText, refreshZeroHpRButtonText, refreshPressR97ToggleText, refreshPressRZeroToggleText, refreshAutoBaseYButtonText, refreshScanButtonText, refreshAltInputsText, refreshAltStatusLabel, rebuildSavedListUI = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+	table.clear(uiRefreshes)
 end
 
 local function fetchNoCacheRaw(url)
 	local sep = string.find(url, "?", 1, true) and "&" or "?"
-	local cacheBustUrl = url .. sep .. "t=" .. tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999))
-	return game:HttpGet(cacheBustUrl, true)
+	return game:HttpGet(url .. sep .. "t=" .. os.time() .. "_" .. math.random(1000, 9999), true)
 end
 
 triggerAutoUpdate = function(updateBtn)
 	if isUnloaded or isUpdating then return end
 	isUpdating = true
-
 	local oldText = updateBtn and updateBtn.Text or "UPDATE"
 	local oldColor = updateBtn and updateBtn.BackgroundColor3 or Color3.fromRGB(35, 115, 165)
-
-	local function setBtnState(txt, col)
-		if updateBtn and updateBtn.Parent then
-			updateBtn.Text = txt
-			if col then updateBtn.BackgroundColor3 = col end
-		end
+	local function setBtn(txt, col)
+		if updateBtn and updateBtn.Parent then updateBtn.Text = txt; if col then updateBtn.BackgroundColor3 = col end end
 	end
 
-	setBtnState("CHECKING...", Color3.fromRGB(165, 125, 35))
-
+	setBtn("CHECKING...", Color3.fromRGB(165, 125, 35))
 	task.spawn(function()
-		local okFetch, rawCode = pcall(function()
-			return fetchNoCacheRaw(SCRIPT_RAW_URL)
-		end)
-
+		local okFetch, rawCode = pcall(fetchNoCacheRaw, SCRIPT_RAW_URL)
 		if not okFetch or typeof(rawCode) ~= "string" or #rawCode == 0 then
-			isUpdating = false
-			setBtnState("FETCH FAIL", Color3.fromRGB(165, 45, 55))
-			task.delay(1.8, function()
-				if not isUnloaded and not isUpdating then
-					setBtnState(oldText, oldColor)
-				end
-			end)
+			isUpdating = false; setBtn("FETCH FAIL", Color3.fromRGB(165, 45, 55))
+			task.delay(1.8, function() if not isUnloaded and not isUpdating then setBtn(oldText, oldColor) end end)
 			return
 		end
-
-		setBtnState("UPDATING...", Color3.fromRGB(35, 135, 185))
-
+		setBtn("UPDATING...", Color3.fromRGB(35, 135, 185))
 		local compiledFn, compileErr = loadstring(rawCode)
 		if not compiledFn then
-			isUpdating = false
-			warn("[SkyPlatform Update] Compile error:", compileErr)
-			setBtnState("SYNTAX ERR", Color3.fromRGB(165, 45, 55))
-			task.delay(2, function()
-				if not isUnloaded and not isUpdating then
-					setBtnState(oldText, oldColor)
-				end
-			end)
+			isUpdating = false; warn("[SkyPlatform Update] Compile error:", compileErr)
+			setBtn("SYNTAX ERR", Color3.fromRGB(165, 45, 55))
+			task.delay(2, function() if not isUnloaded and not isUpdating then setBtn(oldText, oldColor) end end)
 			return
 		end
-
-		unloadScript()
-		task.wait(0.05)
-
+		unloadScript(); task.wait(0.05)
 		local okRun, runErr = pcall(compiledFn)
-		if not okRun then
-			warn("[SkyPlatform Update] Runtime error:", runErr)
-		end
+		if not okRun then warn("[SkyPlatform Update] Runtime error:", runErr) end
 	end)
 end
 
 -- ==========================================
--- TẠO GUI
+-- GUI
 -- ==========================================
 local function createButton(parent, name, size, pos, bgColor, text, font, textSize)
 	local btn = Instance.new("TextButton")
-	btn.Name = name
-	btn.Size = size
-	btn.Position = pos
-	btn.BackgroundColor3 = bgColor
-	btn.Text = text
+	btn.Name, btn.Size, btn.Position = name, size, pos
+	btn.BackgroundColor3, btn.Text = bgColor, text
 	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	btn.Font = font or Enum.Font.GothamBold
-	btn.TextSize = textSize or 12
-	btn.Parent = parent
-
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, 6)
-	corner.Parent = btn
+	btn.Font, btn.TextSize, btn.Parent = font or Enum.Font.GothamBold, textSize or 12, parent
+	local corner = Instance.new("UICorner"); corner.CornerRadius = UDim.new(0, 6); corner.Parent = btn
 	return btn
 end
 
-local function createLabeledNumberRow(parent, name, yPos, labelText, initialText, placeholderText, onCommit)
+local function createLabeledRow(parent, name, yPos, labelText, initialText, placeholderText, onCommit)
 	local row = Instance.new("Frame")
-	row.Name = name
-	row.Size = UDim2.new(1, -16, 0, 24)
-	row.Position = UDim2.fromOffset(8, yPos)
-	row.BackgroundColor3 = Color3.fromRGB(36, 39, 48)
-	row.BorderSizePixel = 0
-	row.Parent = parent
-
-	local rowCorner = Instance.new("UICorner")
-	rowCorner.CornerRadius = UDim.new(0, 6)
-	rowCorner.Parent = row
+	row.Name, row.Size, row.Position = name, UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, yPos)
+	row.BackgroundColor3, row.BorderSizePixel, row.Parent = Color3.fromRGB(36, 39, 48), 0, parent
+	local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 6); rc.Parent = row
 
 	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(0.56, -4, 1, 0)
-	lbl.Position = UDim2.fromOffset(6, 0)
-	lbl.BackgroundTransparency = 1
-	lbl.Text = labelText
-	lbl.TextColor3 = Color3.fromRGB(215, 220, 232)
-	lbl.Font = Enum.Font.GothamSemibold
-	lbl.TextSize = 10
-	lbl.TextXAlignment = Enum.TextXAlignment.Left
-	lbl.Parent = row
+	lbl.Size, lbl.Position = UDim2.new(0.56, -4, 1, 0), UDim2.fromOffset(6, 0)
+	lbl.BackgroundTransparency, lbl.Text = 1, labelText
+	lbl.TextColor3, lbl.Font, lbl.TextSize = Color3.fromRGB(215, 220, 232), Enum.Font.GothamSemibold, 10
+	lbl.TextXAlignment, lbl.Parent = Enum.TextXAlignment.Left, row
 
 	local box = Instance.new("TextBox")
-	box.Name = "InputBox"
-	box.Size = UDim2.new(0.42, -4, 0, 18)
-	box.Position = UDim2.new(0.58, 0, 0.5, -9)
-	box.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
-	box.Text = initialText
-	box.PlaceholderText = placeholderText
-	box.PlaceholderColor3 = Color3.fromRGB(130, 136, 152)
-	box.TextColor3 = Color3.fromRGB(255, 235, 165)
-	box.Font = Enum.Font.GothamBold
-	box.TextSize = 10
-	box.ClearTextOnFocus = false
-	box.Parent = row
-
-	local boxCorner = Instance.new("UICorner")
-	boxCorner.CornerRadius = UDim.new(0, 4)
-	boxCorner.Parent = box
+	box.Name, box.Size, box.Position = "InputBox", UDim2.new(0.42, -4, 0, 18), UDim2.new(0.58, 0, 0.5, -9)
+	box.BackgroundColor3, box.Text, box.PlaceholderText = Color3.fromRGB(24, 26, 32), initialText, placeholderText
+	box.PlaceholderColor3, box.TextColor3 = Color3.fromRGB(130, 136, 152), Color3.fromRGB(255, 235, 165)
+	box.Font, box.TextSize, box.ClearTextOnFocus, box.Parent = Enum.Font.GothamBold, 10, false, row
+	local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 4); bc.Parent = box
 
 	box.FocusLost:Connect(function()
-		if isUnloaded then return end
-		local raw = box.Text:match("^%s*(.-)%s*$") or ""
-		onCommit(raw, box)
+		if not isUnloaded then onCommit(box.Text:match("^%s*(.-)%s*$") or "", box) end
+	end)
+	return box
+end
+
+local function bindToggleButton(btn, key, getState, onText, offText, onCol, offCol)
+	uiRefreshes[key] = function()
+		if isUnloaded or not btn or not btn.Parent then return end
+		local active = getState()
+		btn.Text = active and onText or offText
+		btn.BackgroundColor3 = active and onCol or offCol
+	end
+end
+
+local function buildOwnerAltDrawer(parentGui, ownerFrame)
+	local drawer = Instance.new("Frame")
+	drawer.Name, drawer.Size = "OwnerAltDrawer", UDim2.fromOffset(236, 468)
+	drawer.Position = UDim2.new(0.5, 142, 0.04, 0)
+	drawer.BackgroundColor3, drawer.BorderSizePixel = Color3.fromRGB(28, 30, 36), 0
+	drawer.Active, drawer.Draggable, drawer.Visible, drawer.Parent = true, true, false, parentGui
+	local dc = Instance.new("UICorner"); dc.CornerRadius = UDim.new(0, 8); dc.Parent = drawer
+
+	local dTitle = Instance.new("TextLabel")
+	dTitle.Size, dTitle.Position, dTitle.BackgroundTransparency = UDim2.new(1, -40, 0, 22), UDim2.fromOffset(8, 6), 1
+	dTitle.Text, dTitle.TextColor3 = "alt panel (owner)", Color3.fromRGB(255, 190, 80)
+	dTitle.Font, dTitle.TextSize, dTitle.TextXAlignment, dTitle.Parent = Enum.Font.GothamBold, 12, Enum.TextXAlignment.Left, drawer
+
+	local closeBtn = createButton(drawer, "CloseAltDrawerBtn", UDim2.fromOffset(24, 20), UDim2.new(1, -32, 0, 7), Color3.fromRGB(130, 40, 50), "X", Enum.Font.GothamBold, 11)
+	closeBtn.MouseButton1Click:Connect(function() drawer.Visible = false end)
+
+	local symBox = createLabeledRow(drawer, "DrawerAltSymRow", 32, "Ký hiệu", altSymbol, "nhập ký hiệu...", function(raw, box)
+		altSymbol = raw:gsub(":", ""); box.Text = altSymbol; saveConfig()
+	end)
+	local r97Box = createLabeledRow(drawer, "DrawerR97Row", 60, "Delay R 1 (s)", tostring(delayR97), "6", function(raw, box)
+		local n = tonumber(raw); if n and n >= 0 then delayR97 = n; saveConfig() end; box.Text = tostring(delayR97)
+	end)
+	local go97Box = createLabeledRow(drawer, "DrawerGo97Row", 88, "Delay Bay 1 (s)", tostring(delayGo97), "1.5", function(raw, box)
+		local n = tonumber(raw); if n and n >= 0 then delayGo97 = n; saveConfig() end; box.Text = tostring(delayGo97)
+	end)
+	local r0Box = createLabeledRow(drawer, "DrawerR0Row", 116, "Delay R 2 (s)", tostring(delayRZero), "6", function(raw, box)
+		local n = tonumber(raw); if n and n >= 0 then delayRZero = n; saveConfig() end; box.Text = tostring(delayRZero)
+	end)
+	local go0Box = createLabeledRow(drawer, "DrawerGo0Row", 144, "Delay Bay 2 (s)", tostring(delayGoZero), "1.5", function(raw, box)
+		local n = tonumber(raw); if n and n >= 0 then delayGoZero = n; saveConfig() end; box.Text = tostring(delayGoZero)
 	end)
 
-	return box
+	local p97Btn = createButton(drawer, "DrawerPressR97Btn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 174), Color3.fromRGB(85, 50, 55), "", Enum.Font.GothamSemibold, 10)
+	bindToggleButton(p97Btn, "pressR97", function() return autoPressR97Enabled end, "[✓] Tự ấn R (Nút 1): BẬT", "[ ] Tự ấn R (Nút 1): TẮT", Color3.fromRGB(45, 120, 95), Color3.fromRGB(85, 50, 55))
+	p97Btn.MouseButton1Click:Connect(function()
+		autoPressR97Enabled = not autoPressR97Enabled; saveConfig(); callUiRefresh("pressR97")
+	end)
+
+	local p0Btn = createButton(drawer, "DrawerPressR0Btn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 200), Color3.fromRGB(85, 50, 55), "", Enum.Font.GothamSemibold, 10)
+	bindToggleButton(p0Btn, "pressRZero", function() return autoPressRZeroEnabled end, "[✓] Tự ấn R (Nút 2): BẬT", "[ ] Tự ấn R (Nút 2): TẮT", Color3.fromRGB(45, 120, 95), Color3.fromRGB(85, 50, 55))
+	p0Btn.MouseButton1Click:Connect(function()
+		autoPressRZeroEnabled = not autoPressRZeroEnabled; saveConfig(); callUiRefresh("pressRZero")
+	end)
+
+	local frBtn = createButton(drawer, "DrawerFreezeBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 226), Color3.fromRGB(45, 120, 165), "", Enum.Font.GothamSemibold, 10)
+	bindToggleButton(frBtn, "altFreeze", function() return altFreezeEnabled end, "[✓] Freeze lên vị trí: BẬT", "[ ] Freeze lên vị trí: TẮT", Color3.fromRGB(45, 120, 165), Color3.fromRGB(85, 50, 55))
+	frBtn.MouseButton1Click:Connect(function()
+		altFreezeEnabled = not altFreezeEnabled; saveConfig(); callUiRefresh("altFreeze")
+	end)
+
+	local cmdScroll = Instance.new("ScrollingFrame")
+	cmdScroll.Name, cmdScroll.Size, cmdScroll.Position = "CmdListScroll", UDim2.new(1, -16, 0, 204), UDim2.fromOffset(8, 254)
+	cmdScroll.BackgroundColor3, cmdScroll.BorderSizePixel, cmdScroll.ScrollBarThickness = Color3.fromRGB(20, 22, 28), 0, 4
+	cmdScroll.CanvasSize, cmdScroll.Parent = UDim2.fromOffset(0, 310), drawer
+	local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(0, 6); cc.Parent = cmdScroll
+
+	local cmdLbl = Instance.new("TextLabel")
+	cmdLbl.Size, cmdLbl.Position, cmdLbl.BackgroundTransparency = UDim2.new(1, -8, 1, -6), UDim2.fromOffset(4, 3), 1
+	cmdLbl.Text, cmdLbl.TextColor3 = ALL_COMMANDS_TEXT, Color3.fromRGB(205, 225, 245)
+	cmdLbl.Font, cmdLbl.TextSize, cmdLbl.TextWrapped = Enum.Font.Code, 9.5, true
+	cmdLbl.TextXAlignment, cmdLbl.TextYAlignment, cmdLbl.Parent = Enum.TextXAlignment.Left, Enum.TextYAlignment.Top, cmdScroll
+
+	return drawer
 end
 
 local function buildGui()
@@ -1881,64 +1356,39 @@ local function buildGui()
 	if existing then existing:Destroy() end
 
 	local screenGui = Instance.new("ScreenGui")
-	screenGui.Name = "SkyPlatformControlGui"
-	screenGui.ResetOnSpawn = false
-	screenGui.Parent = playerGui
+	screenGui.Name, screenGui.ResetOnSpawn, screenGui.Parent = "SkyPlatformControlGui", false, playerGui
 	activeGui = screenGui
 
-	local isOwner = (role == "owner")
 	local frame = Instance.new("Frame")
 	frame.Name = "MainFrame"
-	frame.Size = UDim2.fromOffset(isOwner and 268 or 236, isOwner and 542 or 596)
+	frame.Size = UDim2.fromOffset(isOwner and 268 or 236, isOwner and 570 or 622)
 	frame.Position = UDim2.new(0.5, isOwner and -134 or -118, 0.04, 0)
-	frame.BackgroundColor3 = Color3.fromRGB(28, 30, 36)
-	frame.BorderSizePixel = 0
-	frame.Active = true
-	frame.Draggable = true
-	frame.Parent = screenGui
-
-	local frameCorner = Instance.new("UICorner")
-	frameCorner.CornerRadius = UDim.new(0, 8)
-	frameCorner.Parent = frame
+	frame.BackgroundColor3, frame.BorderSizePixel = Color3.fromRGB(28, 30, 36), 0
+	frame.Active, frame.Draggable, frame.Parent = true, true, screenGui
+	local fc = Instance.new("UICorner"); fc.CornerRadius = UDim.new(0, 8); fc.Parent = frame
 
 	local title = Instance.new("TextLabel")
-	title.Size = UDim2.new(1, -16, 0, 22)
-	title.Position = UDim2.fromOffset(8, 6)
-	title.BackgroundTransparency = 1
+	title.Size, title.Position, title.BackgroundTransparency = UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 6), 1
 	title.Text = isOwner and "panel owner" or "panel alt"
 	title.TextColor3 = isOwner and Color3.fromRGB(100, 210, 255) or Color3.fromRGB(255, 190, 80)
-	title.Font = Enum.Font.GothamBold
-	title.TextSize = 13
-	title.TextXAlignment = Enum.TextXAlignment.Left
-	title.Parent = frame
+	title.Font, title.TextSize, title.TextXAlignment, title.Parent = Enum.Font.GothamBold, 13, Enum.TextXAlignment.Left, frame
 
 	local actionBtn = createButton(frame, "ActionButton", UDim2.new(1, -16, 0, 32), UDim2.fromOffset(8, 30), Color3.fromRGB(50, 54, 65), "TẮT", Enum.Font.GothamBold, 13)
-
-	refreshActionButtonText = function()
+	uiRefreshes.action = function()
 		if isUnloaded then return end
 		if isButtonMode then
-			actionBtn.Text = "LÊN VỊ TRÍ (BẤM)"
-			actionBtn.BackgroundColor3 = Color3.fromRGB(0, 140, 210)
+			actionBtn.Text, actionBtn.BackgroundColor3 = "LÊN VỊ TRÍ (BẤM)", Color3.fromRGB(0, 140, 210)
 		elseif isActive then
-			actionBtn.Text = "BẬT"
-			actionBtn.BackgroundColor3 = Color3.fromRGB(45, 170, 95)
+			actionBtn.Text, actionBtn.BackgroundColor3 = "BẬT", Color3.fromRGB(45, 170, 95)
 		else
-			actionBtn.Text = "TẮT"
-			actionBtn.BackgroundColor3 = Color3.fromRGB(170, 55, 55)
+			actionBtn.Text, actionBtn.BackgroundColor3 = "TẮT", Color3.fromRGB(170, 55, 55)
 		end
 	end
-
 	actionBtn.MouseButton1Click:Connect(function()
 		if isUnloaded then return end
-		stopKillFarm(true)
-		respawnMovePending = false
-		if isButtonMode then
-			goUpToPlatform()
-		else
-			isActive = not isActive
-			refreshActionButtonText()
-			if isActive then goUpToPlatform() else goBackToOrigin() end
-		end
+		stopKillFarm(true); respawnMovePending = false
+		if isButtonMode then goUpToPlatform()
+		else isActive = not isActive; callUiRefresh("action"); if isActive then goUpToPlatform() else goBackToOrigin() end end
 	end)
 
 	local checkBtn = createButton(frame, "ModeCheckButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 68), Color3.fromRGB(40, 43, 52), "[ ] Chế độ Nút bấm", Enum.Font.GothamSemibold, 11)
@@ -1948,30 +1398,32 @@ local function buildGui()
 		if isButtonMode then respawnMovePending = false end
 		checkBtn.Text = isButtonMode and "[✓] Chế độ Nút bấm" or "[ ] Chế độ Nút bấm"
 		checkBtn.BackgroundColor3 = isButtonMode and Color3.fromRGB(60, 95, 140) or Color3.fromRGB(40, 43, 52)
-		refreshActionButtonText()
+		callUiRefresh("action")
 	end)
 
 	local scanBtn = nil
 
 	if isOwner then
-		local setPlatBtn = createButton(frame, "SetPlatformButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 108), Color3.fromRGB(85, 65, 145), "LƯU VỊ TRÍ (LIST)", Enum.Font.GothamBold, 11)
-		local setFbToken = 0
+		local altDrawer = buildOwnerAltDrawer(screenGui, frame)
+		local openAltPanelBtn = createButton(frame, "OpenAltPanelButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 97), Color3.fromRGB(145, 100, 35), "MỞ ALT PANEL & LỆNH", Enum.Font.GothamBold, 10)
+		openAltPanelBtn.MouseButton1Click:Connect(function()
+			if not isUnloaded then altDrawer.Visible = not altDrawer.Visible end
+		end)
+
+		local setPlatBtn = createButton(frame, "SetPlatformButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 125), Color3.fromRGB(85, 65, 145), "LƯU VỊ TRÍ (LIST)", Enum.Font.GothamBold, 11)
+		local setFb = 0
 		setPlatBtn.MouseButton1Click:Connect(function()
 			if isUnloaded then return end
-			setPointOnly()
-			setFbToken += 1
-			local myFb = setFbToken
-			setPlatBtn.Text = string.format("ĐÃ LƯU #%d", #savedPositionList)
-			setPlatBtn.BackgroundColor3 = Color3.fromRGB(45, 155, 95)
+			setPointOnly(); setFb += 1; local myFb = setFb
+			setPlatBtn.Text, setPlatBtn.BackgroundColor3 = string.format("ĐÃ LƯU #%d", #savedPositionList), Color3.fromRGB(45, 155, 95)
 			task.delay(1.1, function()
-				if not isUnloaded and setFbToken == myFb and setPlatBtn and setPlatBtn.Parent then
-					setPlatBtn.Text = "LƯU VỊ TRÍ (LIST)"
-					setPlatBtn.BackgroundColor3 = Color3.fromRGB(85, 65, 145)
+				if not isUnloaded and setFb == myFb and setPlatBtn and setPlatBtn.Parent then
+					setPlatBtn.Text, setPlatBtn.BackgroundColor3 = "LƯU VỊ TRÍ (LIST)", Color3.fromRGB(85, 65, 145)
 				end
 			end)
 		end)
 
-		local killFarmBtn = createButton(frame, "KillFarmButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 142), Color3.fromRGB(40, 43, 52), "[ ] Kill Farm", Enum.Font.GothamSemibold, 12)
+		local killFarmBtn = createButton(frame, "KillFarmButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 157), Color3.fromRGB(40, 43, 52), "[ ] Kill Farm", Enum.Font.GothamSemibold, 12)
 		killFarmBtn.MouseButton1Click:Connect(function()
 			if isUnloaded then return end
 			local nextState = not isKillFarm
@@ -1980,384 +1432,152 @@ local function buildGui()
 			toggleKillFarm(nextState)
 		end)
 
-		createLabeledNumberRow(frame, "OwnerTweenSpeedRow", 174, "Tween Speed", tostring(TWEEN_SPEED), "200", function(raw, box)
-			local num = tonumber(raw)
-			if num and num > 0 then
-				TWEEN_SPEED = num
-				saveConfig()
-				box.Text = tostring(TWEEN_SPEED)
-			else
-				box.Text = tostring(TWEEN_SPEED)
-			end
+		createLabeledRow(frame, "OwnerTweenSpeedRow", 189, "Tween Speed", tostring(TWEEN_SPEED), "200", function(raw, box)
+			local n = tonumber(raw)
+			if n and n > 0 then TWEEN_SPEED = n; saveConfig() end
+			box.Text = tostring(TWEEN_SPEED)
+		end)
+		createLabeledRow(frame, "OwnerDodgeSpeedRow", 218, "Dodge Tween", tostring(DODGE_SPEED), "370", function(raw, box)
+			local n = tonumber(raw)
+			if n and n > 0 then DODGE_SPEED = n; saveConfig() end
+			box.Text = tostring(DODGE_SPEED)
+		end)
+		createLabeledRow(frame, "OwnerBaseYRow", 247, "Base Y", tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "", "vd: 1000", function(raw, box)
+			if raw == "" then customBaseY = nil; saveConfig(); box.Text = ""; return end
+			local n = tonumber(raw)
+			if n then customBaseY = n; saveConfig() end
+			box.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
 		end)
 
-		createLabeledNumberRow(frame, "OwnerDodgeSpeedRow", 204, "Dodge Tween", tostring(DODGE_SPEED), "370", function(raw, box)
-			local num = tonumber(raw)
-			if num and num > 0 then
-				DODGE_SPEED = num
-				saveConfig()
-				box.Text = tostring(DODGE_SPEED)
-			else
-				box.Text = tostring(DODGE_SPEED)
-			end
-		end)
+		local ownerAutoBaseYBtn = createButton(frame, "OwnerAutoBaseYButton", UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 276), Color3.fromRGB(40, 43, 52), "[ ] Base Y (TẮT)", Enum.Font.GothamSemibold, 11)
+		bindToggleButton(ownerAutoBaseYBtn, "autoBaseY", function() return autoBaseYEnabled end, "[✓] Base Y (BẬT)", "[ ] Base Y (TẮT)", Color3.fromRGB(45, 130, 145), Color3.fromRGB(40, 43, 52))
+		ownerAutoBaseYBtn.MouseButton1Click:Connect(function() if not isUnloaded then setAutoBaseYState(not autoBaseYEnabled) end end)
 
-		createLabeledNumberRow(
-			frame,
-			"OwnerBaseYRow",
-			234,
-			"Base Y",
-			tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "",
-			"vd: 1000",
-			function(raw, box)
-				if raw == "" then
-					customBaseY = nil
-					saveConfig()
-					box.Text = ""
-					return
-				end
-				local num = tonumber(raw)
-				if num then
-					customBaseY = num
-					saveConfig()
-					box.Text = tostring(customBaseY)
-				else
-					box.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
-				end
-			end
-		)
-
-		local ownerAutoBaseYBtn = createButton(frame, "OwnerAutoBaseYButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 264), Color3.fromRGB(40, 43, 52), "[ ] Base Y (TẮT)", Enum.Font.GothamSemibold, 11)
-
-		refreshAutoBaseYButtonText = function()
-			if isUnloaded or not ownerAutoBaseYBtn or not ownerAutoBaseYBtn.Parent then return end
-			if autoBaseYEnabled then
-				ownerAutoBaseYBtn.Text = "[✓] Base Y (BẬT)"
-				ownerAutoBaseYBtn.BackgroundColor3 = Color3.fromRGB(45, 130, 145)
-			else
-				ownerAutoBaseYBtn.Text = "[ ] Base Y (TẮT)"
-				ownerAutoBaseYBtn.BackgroundColor3 = Color3.fromRGB(40, 43, 52)
-			end
-		end
-
-		ownerAutoBaseYBtn.MouseButton1Click:Connect(function()
-			if isUnloaded then return end
-			setAutoBaseYState(not autoBaseYEnabled)
-		end)
-
-		scanBtn = createButton(frame, "ScanToggleButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 293), Color3.fromRGB(45, 130, 145), "[✓] Quét vật cản: BẬT", Enum.Font.GothamSemibold, 11)
+		scanBtn = createButton(frame, "ScanToggleButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 305), Color3.fromRGB(45, 130, 145), "[✓] Quét vật cản: BẬT", Enum.Font.GothamSemibold, 11)
 
 		local listLbl = Instance.new("TextLabel")
-		listLbl.Size = UDim2.new(1, -16, 0, 15)
-		listLbl.Position = UDim2.fromOffset(8, 320)
-		listLbl.BackgroundTransparency = 1
-		listLbl.Text = "Danh sách vị trí đã lưu (chọn 1 vị trí):"
-		listLbl.TextColor3 = Color3.fromRGB(165, 215, 255)
-		listLbl.Font = Enum.Font.GothamBold
-		listLbl.TextSize = 10
-		listLbl.TextXAlignment = Enum.TextXAlignment.Left
-		listLbl.Parent = frame
+		listLbl.Size, listLbl.Position, listLbl.BackgroundTransparency = UDim2.new(1, -16, 0, 15), UDim2.fromOffset(8, 332), 1
+		listLbl.Text, listLbl.TextColor3 = "Danh sách vị trí đã lưu (chọn 1 vị trí):", Color3.fromRGB(165, 215, 255)
+		listLbl.Font, listLbl.TextSize, listLbl.TextXAlignment, listLbl.Parent = Enum.Font.GothamBold, 10, Enum.TextXAlignment.Left, frame
 
 		local listScroll = Instance.new("ScrollingFrame")
-		listScroll.Name = "SavedPointsScroll"
-		listScroll.Size = UDim2.new(1, -16, 0, 66)
-		listScroll.Position = UDim2.fromOffset(8, 336)
-		listScroll.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
-		listScroll.BorderSizePixel = 0
-		listScroll.ScrollBarThickness = 4
-		listScroll.CanvasSize = UDim2.fromOffset(0, 0)
-		listScroll.Parent = frame
+		listScroll.Name, listScroll.Size, listScroll.Position = "SavedPointsScroll", UDim2.new(1, -16, 0, 68), UDim2.fromOffset(8, 348)
+		listScroll.BackgroundColor3, listScroll.BorderSizePixel, listScroll.ScrollBarThickness = Color3.fromRGB(22, 24, 30), 0, 4
+		listScroll.CanvasSize, listScroll.Parent = UDim2.fromOffset(0, 0), frame
+		local sc = Instance.new("UICorner"); sc.CornerRadius = UDim.new(0, 6); sc.Parent = listScroll
 
-		local sCorner = Instance.new("UICorner")
-		sCorner.CornerRadius = UDim.new(0, 6)
-		sCorner.Parent = listScroll
-
-		rebuildSavedListUI = function()
+		uiRefreshes.ownerList = function()
 			if isUnloaded or not listScroll or not listScroll.Parent then return end
-			for _, child in ipairs(listScroll:GetChildren()) do
-				if child:IsA("TextButton") then
-					child:Destroy()
-				end
-			end
-
-			local h = 24
-			local gap = 3
+			for _, ch in ipairs(listScroll:GetChildren()) do if ch:IsA("TextButton") then ch:Destroy() end end
+			local h, gap = 24, 3
 			for idx, entry in ipairs(savedPositionList) do
-				local isSelected = (selectedListIndex == idx)
+				local sel = (selectedListIndex == idx)
 				local itemBtn = createButton(
-					listScroll,
-					"PointItem_" .. tostring(idx),
-					UDim2.new(1, -8, 0, h),
-					UDim2.fromOffset(4, 3 + (idx - 1) * (h + gap)),
-					isSelected and Color3.fromRGB(45, 125, 185) or Color3.fromRGB(36, 39, 49),
-					string.format("%s#%d: (%d, %d, %d)", isSelected and "[✓] " or "", idx, math.round(entry.pos.X), math.round(entry.pos.Y), math.round(entry.pos.Z)),
-					Enum.Font.GothamSemibold,
-					10
+					listScroll, "PointItem_" .. idx, UDim2.new(1, -8, 0, h), UDim2.fromOffset(4, 3 + (idx - 1) * (h + gap)),
+					sel and Color3.fromRGB(45, 125, 185) or Color3.fromRGB(36, 39, 49),
+					string.format("%s#%d: (%d, %d, %d)", sel and "[✓] " or "", idx, math.round(entry.pos.X), math.round(entry.pos.Y), math.round(entry.pos.Z)),
+					Enum.Font.GothamSemibold, 10
 				)
 				itemBtn.TextXAlignment = Enum.TextXAlignment.Left
 				itemBtn.MouseButton1Click:Connect(function()
 					if isUnloaded then return end
-					selectedListIndex = idx
-					customSetPoint = entry.pos
-					rebuildSavedListUI()
+					selectedListIndex, customSetPoint = idx, entry.pos
+					callUiRefresh("ownerList")
 				end)
 			end
 			listScroll.CanvasSize = UDim2.fromOffset(0, 6 + #savedPositionList * (h + gap))
 		end
+		callUiRefresh("ownerList")
 
-		rebuildSavedListUI()
+		local symbolCallBox = createLabeledRow(frame, "CallSymbolRow", 420, "Ký hiệu gọi", callSymbolInput, "nhập ký hiệu...", function(raw, box)
+			callSymbolInput = raw; box.Text = raw
+		end)
 
-		local symbolCallBox = createLabeledNumberRow(
-			frame,
-			"CallSymbolRow",
-			406,
-			"Ký hiệu gọi",
-			callSymbolInput,
-			"nhập ký hiệu...",
-			function(raw, box)
-				callSymbolInput = raw
-				box.Text = raw
-			end
-		)
-
-		local callBtn = createButton(frame, "CallPointButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 435), Color3.fromRGB(35, 145, 110), "GỌI VỊ TRÍ + KÝ HIỆU", Enum.Font.GothamBold, 11)
+		local callBtn = createButton(frame, "CallPointButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 449), Color3.fromRGB(35, 145, 110), "GỌI VỊ TRÍ + KÝ HIỆU", Enum.Font.GothamBold, 11)
 		callBtn.MouseButton1Click:Connect(function()
 			if isUnloaded then return end
 			local rawSym = ((symbolCallBox and symbolCallBox.Text or callSymbolInput):match("^%s*(.-)%s*$") or "")
 			callSymbolInput = rawSym
-			if not selectedListIndex or not savedPositionList[selectedListIndex] then
-				return
-			end
-			local chosen = savedPositionList[selectedListIndex]
+			local chosen = selectedListIndex and savedPositionList[selectedListIndex]
+			if not chosen then return end
 			customSetPoint = chosen.pos
 			sendSelectedPointWithSymbol(selectedListIndex, rawSym)
 		end)
 
-		local deleteBtn = createButton(frame, "DeletePointButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 464), Color3.fromRGB(145, 45, 55), "XÓA VỊ TRÍ ĐANG CHỌN", Enum.Font.GothamBold, 11)
-		deleteBtn.MouseButton1Click:Connect(function()
-			if isUnloaded then return end
-			deleteSelectedPoint()
-		end)
+		local deleteBtn = createButton(frame, "DeletePointButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 479), Color3.fromRGB(145, 45, 55), "XÓA VỊ TRÍ ĐANG CHỌN", Enum.Font.GothamBold, 11)
+		deleteBtn.MouseButton1Click:Connect(function() if not isUnloaded then deleteSelectedPoint() end end)
 	else
-		local symbolBox = createLabeledNumberRow(
-			frame,
-			"AltSymbolRow",
-			98,
-			"Ký hiệu",
-			altSymbol,
-			"nhập ký hiệu...",
-			function(raw, box)
-				local clean = raw:gsub(":", "")
-				altSymbol = clean
-				box.Text = clean
-				saveConfig()
-				if refreshAltStatusLabel then refreshAltStatusLabel() end
-			end
-		)
+		local symbolBox = createLabeledRow(frame, "AltSymbolRow", 98, "Ký hiệu", altSymbol, "nhập ký hiệu...", function(raw, box)
+			altSymbol = raw:gsub(":", ""); box.Text = altSymbol; saveConfig(); callUiRefresh("altStatus")
+		end)
 
 		local statusLbl = Instance.new("TextLabel")
-		statusLbl.Name = "AltMatchedStatus"
-		statusLbl.Size = UDim2.new(1, -16, 0, 17)
-		statusLbl.Position = UDim2.fromOffset(8, 125)
-		statusLbl.BackgroundColor3 = Color3.fromRGB(36, 40, 50)
-		statusLbl.Text = "Chưa nhận vị trí khớp"
-		statusLbl.TextColor3 = Color3.fromRGB(185, 190, 205)
-		statusLbl.Font = Enum.Font.GothamBold
-		statusLbl.TextSize = 10
-		statusLbl.Parent = frame
+		statusLbl.Name, statusLbl.Size, statusLbl.Position = "AltMatchedStatus", UDim2.new(1, -16, 0, 17), UDim2.fromOffset(8, 125)
+		statusLbl.BackgroundColor3, statusLbl.Text = Color3.fromRGB(36, 40, 50), "Chưa nhận vị trí khớp"
+		statusLbl.TextColor3, statusLbl.Font, statusLbl.TextSize, statusLbl.Parent = Color3.fromRGB(185, 190, 205), Enum.Font.GothamBold, 10, frame
+		local stc = Instance.new("UICorner"); stc.CornerRadius = UDim.new(0, 5); stc.Parent = statusLbl
 
-		local stCorner = Instance.new("UICorner")
-		stCorner.CornerRadius = UDim.new(0, 5)
-		stCorner.Parent = statusLbl
-
-		refreshAltStatusLabel = function()
+		uiRefreshes.altStatus = function()
 			if isUnloaded or not statusLbl or not statusLbl.Parent then return end
 			if customSetPoint and matchedCallSymbol ~= "" then
 				statusLbl.Text = string.format("Khớp [%s]: (%d, %d, %d)", matchedCallSymbol, math.round(customSetPoint.X), math.round(customSetPoint.Y), math.round(customSetPoint.Z))
 				statusLbl.TextColor3 = Color3.fromRGB(130, 240, 175)
 			else
-				statusLbl.Text = "Chưa nhận vị trí khớp"
-				statusLbl.TextColor3 = Color3.fromRGB(185, 190, 205)
+				statusLbl.Text, statusLbl.TextColor3 = "Chưa nhận vị trí khớp", Color3.fromRGB(185, 190, 205)
 			end
 		end
 
 		local reset97Btn = createButton(frame, "AutoReset97Button", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 145), Color3.fromRGB(40, 43, 52), "[ ] Nút 1: HP<=97 -> Reset", Enum.Font.GothamSemibold, 10)
+		bindToggleButton(reset97Btn, "reset97", function() return isAutoReset97 end, "[✓] Nút 1: HP<=97 -> Reset", "[ ] Nút 1: HP<=97 -> Reset", Color3.fromRGB(145, 85, 40), Color3.fromRGB(40, 43, 52))
+		reset97Btn.MouseButton1Click:Connect(function() if not isUnloaded then setLowResetEnabled(not isAutoReset97) end end)
 
-		refreshReset97ButtonText = function()
-			if isUnloaded or not reset97Btn or not reset97Btn.Parent then return end
-			if isAutoReset97 then
-				reset97Btn.Text = "[✓] Nút 1: HP<=97 -> Reset"
-				reset97Btn.BackgroundColor3 = Color3.fromRGB(145, 85, 40)
-			else
-				reset97Btn.Text = "[ ] Nút 1: HP<=97 -> Reset"
-				reset97Btn.BackgroundColor3 = Color3.fromRGB(40, 43, 52)
-			end
-		end
+		local pressR97Btn = createButton(frame, "PressR97ToggleBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 171), Color3.fromRGB(85, 50, 55), "[ ] Tự ấn R (Nút 1): TẮT", Enum.Font.GothamSemibold, 10)
+		bindToggleButton(pressR97Btn, "pressR97", function() return autoPressR97Enabled end, "[✓] Tự ấn R (Nút 1): BẬT", "[ ] Tự ấn R (Nút 1): TẮT", Color3.fromRGB(45, 120, 95), Color3.fromRGB(85, 50, 55))
+		pressR97Btn.MouseButton1Click:Connect(function() if not isUnloaded then setPressR97Toggle(not autoPressR97Enabled) end end)
 
-		reset97Btn.MouseButton1Click:Connect(function()
-			if isUnloaded then return end
-			setLowResetEnabled(not isAutoReset97)
+		local delayR97Box = createLabeledRow(frame, "DelayR97Row", 195, "Delay R 1 (s)", tostring(delayR97), "6", function(raw, box)
+			local n = tonumber(raw); if n and n >= 0 then delayR97 = n; saveConfig() end; box.Text = tostring(delayR97)
+		end)
+		local delayGo97Box = createLabeledRow(frame, "DelayGo97Row", 221, "Delay Bay 1 (s)", tostring(delayGo97), "1.5", function(raw, box)
+			local n = tonumber(raw); if n and n >= 0 then delayGo97 = n; saveConfig() end; box.Text = tostring(delayGo97)
 		end)
 
-		local pressR97Btn = createButton(frame, "PressR97ToggleBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 171), Color3.fromRGB(45, 120, 95), "[✓] Tự ấn R (Nút 1): BẬT", Enum.Font.GothamSemibold, 10)
+		local zeroHpRBtn = createButton(frame, "ZeroHpPressRButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 249), Color3.fromRGB(40, 43, 52), "[ ] Nút 2: HP=0 -> Bay", Enum.Font.GothamSemibold, 10)
+		bindToggleButton(zeroHpRBtn, "zeroR", function() return isAutoPressROnZeroHp end, "[✓] Nút 2: HP=0 -> Bay", "[ ] Nút 2: HP=0 -> Bay", Color3.fromRGB(130, 95, 35), Color3.fromRGB(40, 43, 52))
+		zeroHpRBtn.MouseButton1Click:Connect(function() if not isUnloaded then setZeroHpPressREnabled(not isAutoPressROnZeroHp) end end)
 
-		refreshPressR97ToggleText = function()
-			if isUnloaded or not pressR97Btn or not pressR97Btn.Parent then return end
-			if autoPressR97Enabled then
-				pressR97Btn.Text = "[✓] Tự ấn R (Nút 1): BẬT"
-				pressR97Btn.BackgroundColor3 = Color3.fromRGB(45, 120, 95)
-			else
-				pressR97Btn.Text = "[ ] Tự ấn R (Nút 1): TẮT"
-				pressR97Btn.BackgroundColor3 = Color3.fromRGB(85, 50, 55)
-			end
-		end
+		local pressRZeroBtn = createButton(frame, "PressRZeroToggleBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 275), Color3.fromRGB(85, 50, 55), "[ ] Tự ấn R (Nút 2): TẮT", Enum.Font.GothamSemibold, 10)
+		bindToggleButton(pressRZeroBtn, "pressRZero", function() return autoPressRZeroEnabled end, "[✓] Tự ấn R (Nút 2): BẬT", "[ ] Tự ấn R (Nút 2): TẮT", Color3.fromRGB(45, 120, 95), Color3.fromRGB(85, 50, 55))
+		pressRZeroBtn.MouseButton1Click:Connect(function() if not isUnloaded then setPressRZeroToggle(not autoPressRZeroEnabled) end end)
 
-		pressR97Btn.MouseButton1Click:Connect(function()
-			if isUnloaded then return end
-			setPressR97Toggle(not autoPressR97Enabled)
+		local delayRZeroBox = createLabeledRow(frame, "DelayRZeroRow", 299, "Delay R 2 (s)", tostring(delayRZero), "6", function(raw, box)
+			local n = tonumber(raw); if n and n >= 0 then delayRZero = n; saveConfig() end; box.Text = tostring(delayRZero)
+		end)
+		local delayGoZeroBox = createLabeledRow(frame, "DelayGoZeroRow", 325, "Delay Bay 2 (s)", tostring(delayGoZero), "1.5", function(raw, box)
+			local n = tonumber(raw); if n and n >= 0 then delayGoZero = n; saveConfig() end; box.Text = tostring(delayGoZero)
 		end)
 
-		local delayR97Box = createLabeledNumberRow(frame, "DelayR97Row", 195, "Delay R 1 (s)", tostring(delayR97), "6", function(raw, box)
-			local num = tonumber(raw)
-			if num and num >= 0 then
-				delayR97 = num
-				saveConfig()
-				box.Text = tostring(delayR97)
-			else
-				box.Text = tostring(delayR97)
-			end
+		local tweenBox = createLabeledRow(frame, "TweenSpeedRow", 355, "Tween Speed", tostring(TWEEN_SPEED), "200", function(raw, box)
+			local n = tonumber(raw); if n and n > 0 then TWEEN_SPEED = n; saveConfig() end; box.Text = tostring(TWEEN_SPEED)
 		end)
-
-		local delayGo97Box = createLabeledNumberRow(frame, "DelayGo97Row", 221, "Delay Bay 1 (s)", tostring(delayGo97), "1.5", function(raw, box)
-			local num = tonumber(raw)
-			if num and num >= 0 then
-				delayGo97 = num
-				saveConfig()
-				box.Text = tostring(delayGo97)
-			else
-				box.Text = tostring(delayGo97)
-			end
+		local dodgeBox = createLabeledRow(frame, "DodgeSpeedRow", 381, "Dodge Tween", tostring(DODGE_SPEED), "370", function(raw, box)
+			local n = tonumber(raw); if n and n > 0 then DODGE_SPEED = n; saveConfig() end; box.Text = tostring(DODGE_SPEED)
 		end)
-
-		local zeroHpRBtn = createButton(frame, "ZeroHpPressRButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 249), Color3.fromRGB(40, 43, 52), "[ ] Nút 2: HP=0 -> R -> Bay", Enum.Font.GothamSemibold, 10)
-
-		refreshZeroHpRButtonText = function()
-			if isUnloaded or not zeroHpRBtn or not zeroHpRBtn.Parent then return end
-			if isAutoPressROnZeroHp then
-				zeroHpRBtn.Text = "[✓] Nút 2: HP=0 -> R -> Bay"
-				zeroHpRBtn.BackgroundColor3 = Color3.fromRGB(130, 95, 35)
-			else
-				zeroHpRBtn.Text = "[ ] Nút 2: HP=0 -> R -> Bay"
-				zeroHpRBtn.BackgroundColor3 = Color3.fromRGB(40, 43, 52)
-			end
-		end
-
-		zeroHpRBtn.MouseButton1Click:Connect(function()
-			if isUnloaded then return end
-			setZeroHpPressREnabled(not isAutoPressROnZeroHp)
+		local baseYBox = createLabeledRow(frame, "BaseYRow", 407, "Base Y", tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "", "vd: 1000", function(raw, box)
+			if raw == "" then customBaseY = nil; saveConfig(); box.Text = ""; return end
+			local n = tonumber(raw); if n then customBaseY = n; saveConfig() end
+			box.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
 		end)
-
-		local pressRZeroBtn = createButton(frame, "PressRZeroToggleBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 275), Color3.fromRGB(45, 120, 95), "[✓] Tự ấn R (Nút 2): BẬT", Enum.Font.GothamSemibold, 10)
-
-		refreshPressRZeroToggleText = function()
-			if isUnloaded or not pressRZeroBtn or not pressRZeroBtn.Parent then return end
-			if autoPressRZeroEnabled then
-				pressRZeroBtn.Text = "[✓] Tự ấn R (Nút 2): BẬT"
-				pressRZeroBtn.BackgroundColor3 = Color3.fromRGB(45, 120, 95)
-			else
-				pressRZeroBtn.Text = "[ ] Tự ấn R (Nút 2): TẮT"
-				pressRZeroBtn.BackgroundColor3 = Color3.fromRGB(85, 50, 55)
-			end
-		end
-
-		pressRZeroBtn.MouseButton1Click:Connect(function()
-			if isUnloaded then return end
-			setPressRZeroToggle(not autoPressRZeroEnabled)
-		end)
-
-		local delayRZeroBox = createLabeledNumberRow(frame, "DelayRZeroRow", 299, "Delay R 2 (s)", tostring(delayRZero), "6", function(raw, box)
-			local num = tonumber(raw)
-			if num and num >= 0 then
-				delayRZero = num
-				saveConfig()
-				box.Text = tostring(delayRZero)
-			else
-				box.Text = tostring(delayRZero)
-			end
-		end)
-
-		local delayGoZeroBox = createLabeledNumberRow(frame, "DelayGoZeroRow", 325, "Delay Bay 2 (s)", tostring(delayGoZero), "1.5", function(raw, box)
-			local num = tonumber(raw)
-			if num and num >= 0 then
-				delayGoZero = num
-				saveConfig()
-				box.Text = tostring(delayGoZero)
-			else
-				box.Text = tostring(delayGoZero)
-			end
-		end)
-
-		local tweenBox = createLabeledNumberRow(frame, "TweenSpeedRow", 355, "Tween Speed", tostring(TWEEN_SPEED), "200", function(raw, box)
-			local num = tonumber(raw)
-			if num and num > 0 then
-				TWEEN_SPEED = num
-				saveConfig()
-				box.Text = tostring(TWEEN_SPEED)
-			else
-				box.Text = tostring(TWEEN_SPEED)
-			end
-		end)
-
-		local dodgeBox = createLabeledNumberRow(frame, "DodgeSpeedRow", 381, "Dodge Tween", tostring(DODGE_SPEED), "370", function(raw, box)
-			local num = tonumber(raw)
-			if num and num > 0 then
-				DODGE_SPEED = num
-				saveConfig()
-				box.Text = tostring(DODGE_SPEED)
-			else
-				box.Text = tostring(DODGE_SPEED)
-			end
-		end)
-
-		local baseYBox = createLabeledNumberRow(
-			frame,
-			"BaseYRow",
-			407,
-			"Base Y",
-			tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "",
-			"vd: 1000",
-			function(raw, box)
-				if raw == "" then
-					customBaseY = nil
-					saveConfig()
-					box.Text = ""
-					return
-				end
-				local num = tonumber(raw)
-				if num then
-					customBaseY = num
-					saveConfig()
-					box.Text = tostring(customBaseY)
-				else
-					box.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
-				end
-			end
-		)
 
 		local autoBaseYBtn = createButton(frame, "AutoBaseYButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 435), Color3.fromRGB(40, 43, 52), "[ ] Base Y", Enum.Font.GothamSemibold, 11)
+		bindToggleButton(autoBaseYBtn, "autoBaseY", function() return autoBaseYEnabled end, "[✓] Base Y (BẬT)", "[ ] Base Y (TẮT)", Color3.fromRGB(45, 130, 145), Color3.fromRGB(40, 43, 52))
+		autoBaseYBtn.MouseButton1Click:Connect(function() if not isUnloaded then setAutoBaseYState(not autoBaseYEnabled) end end)
 
-		refreshAutoBaseYButtonText = function()
-			if isUnloaded or not autoBaseYBtn or not autoBaseYBtn.Parent then return end
-			if autoBaseYEnabled then
-				autoBaseYBtn.Text = "[✓] Base Y (BẬT)"
-				autoBaseYBtn.BackgroundColor3 = Color3.fromRGB(45, 130, 145)
-			else
-				autoBaseYBtn.Text = "[ ] Base Y (TẮT)"
-				autoBaseYBtn.BackgroundColor3 = Color3.fromRGB(40, 43, 52)
-			end
-		end
+		local altFreezeBtn = createButton(frame, "AltFreezeToggleBtn", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 462), Color3.fromRGB(45, 120, 165), "[✓] Freeze lên vị trí: BẬT", Enum.Font.GothamSemibold, 11)
+		bindToggleButton(altFreezeBtn, "altFreeze", function() return altFreezeEnabled end, "[✓] Freeze lên vị trí: BẬT", "[ ] Freeze lên vị trí: TẮT", Color3.fromRGB(45, 120, 165), Color3.fromRGB(85, 50, 55))
+		altFreezeBtn.MouseButton1Click:Connect(function() if not isUnloaded then setAltFreezeToggle(not altFreezeEnabled) end end)
 
-		refreshAltInputsText = function()
+		uiRefreshes.altInputs = function()
 			if isUnloaded then return end
 			if symbolBox and symbolBox.Parent then symbolBox.Text = tostring(altSymbol or "") end
 			if delayR97Box and delayR97Box.Parent then delayR97Box.Text = tostring(delayR97) end
@@ -2366,60 +1586,27 @@ local function buildGui()
 			if delayGoZeroBox and delayGoZeroBox.Parent then delayGoZeroBox.Text = tostring(delayGoZero) end
 			if tweenBox and tweenBox.Parent then tweenBox.Text = tostring(TWEEN_SPEED) end
 			if dodgeBox and dodgeBox.Parent then dodgeBox.Text = tostring(DODGE_SPEED) end
-			if baseYBox and baseYBox.Parent then
-				baseYBox.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
-			end
-			refreshAutoBaseYButtonText()
-			if refreshPressR97ToggleText then refreshPressR97ToggleText() end
-			if refreshPressRZeroToggleText then refreshPressRZeroToggleText() end
-			if refreshScanButtonText then refreshScanButtonText() end
-			if refreshZeroHpRButtonText then refreshZeroHpRButtonText() end
-			if refreshAltStatusLabel then refreshAltStatusLabel() end
+			if baseYBox and baseYBox.Parent then baseYBox.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "" end
+			for _, k in ipairs({ "autoBaseY", "altFreeze", "pressR97", "pressRZero", "scan", "zeroR", "altStatus" }) do callUiRefresh(k) end
 		end
 
-		autoBaseYBtn.MouseButton1Click:Connect(function()
-			if isUnloaded then return end
-			setAutoBaseYState(not autoBaseYEnabled)
-		end)
-
-		scanBtn = createButton(frame, "ScanToggleButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 463), Color3.fromRGB(45, 130, 145), "[✓] Quét vật cản: BẬT", Enum.Font.GothamSemibold, 11)
-		refreshAltStatusLabel()
+		scanBtn = createButton(frame, "ScanToggleButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 489), Color3.fromRGB(45, 130, 145), "[✓] Quét vật cản: BẬT", Enum.Font.GothamSemibold, 11)
+		callUiRefresh("altStatus")
 	end
 
-	refreshScanButtonText = function()
-		if isUnloaded or not scanBtn or not scanBtn.Parent then return end
-		if scanObstacleEnabled then
-			scanBtn.Text = "[✓] Quét vật cản: BẬT"
-			scanBtn.BackgroundColor3 = Color3.fromRGB(45, 130, 145)
-		else
-			scanBtn.Text = "[ ] Quét vật cản: TẮT"
-			scanBtn.BackgroundColor3 = Color3.fromRGB(95, 55, 55)
-		end
-	end
+	bindToggleButton(scanBtn, "scan", function() return scanObstacleEnabled end, "[✓] Quét vật cản: BẬT", "[ ] Quét vật cản: TẮT", Color3.fromRGB(45, 130, 145), Color3.fromRGB(95, 55, 55))
+	scanBtn.MouseButton1Click:Connect(function() if not isUnloaded then setScanObstacleState(not scanObstacleEnabled) end end)
 
-	scanBtn.MouseButton1Click:Connect(function()
-		if isUnloaded then return end
-		setScanObstacleState(not scanObstacleEnabled)
-	end)
-
-	local bottomY = isOwner and 492 or 544
+	local bottomY = isOwner and 514 or 570
 	local updateBtn = createButton(frame, "UpdateButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, bottomY), Color3.fromRGB(35, 115, 165), "UPDATE", Enum.Font.GothamBold, 11)
 	updateBtn.TextColor3 = Color3.fromRGB(230, 245, 255)
-	updateBtn.MouseButton1Click:Connect(function()
-		triggerAutoUpdate(updateBtn)
-	end)
+	updateBtn.MouseButton1Click:Connect(function() triggerAutoUpdate(updateBtn) end)
 
 	local unloadBtn = createButton(frame, "UnloadButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, bottomY + 25), Color3.fromRGB(120, 35, 45), "UNLOAD", Enum.Font.GothamBold, 11)
 	unloadBtn.TextColor3 = Color3.fromRGB(255, 230, 230)
 	unloadBtn.MouseButton1Click:Connect(unloadScript)
 
-	refreshActionButtonText()
-	refreshReset97ButtonText()
-	refreshZeroHpRButtonText()
-	refreshPressR97ToggleText()
-	refreshPressRZeroToggleText()
-	refreshAutoBaseYButtonText()
-	refreshScanButtonText()
+	for _, k in ipairs({ "action", "reset97", "zeroR", "pressR97", "pressRZero", "autoBaseY", "altFreeze", "scan" }) do callUiRefresh(k) end
 end
 
 buildGui()

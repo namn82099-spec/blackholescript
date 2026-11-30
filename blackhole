@@ -76,7 +76,6 @@ end
 local altSymbol, customSetPoint, matchedCallSymbol, matchedCallIndex = "", nil, "", nil
 local savedPositionList, selectedListIndex, callSymbolInput, savedOriginCFrame = {}, nil, "", nil
 local commandWhitelist = {}
-local recentSharedMessages = {}
 local uiRefreshLists = {}
 local activeGui, triggerAutoUpdate, attachHp97Watcher, attachZeroHpRWatcher = nil, nil, nil, nil
 
@@ -102,7 +101,7 @@ local function isFlowValid(mode, token)
 end
 
 -- ==========================================
--- WHITELIST & KHỚP TÊN RÚT GỌN
+-- WHITELIST, KHỚP TÊN RÚT GỌN & ALT LEADER
 -- ==========================================
 local function trimStr(s)
 	return ((tostring(s or "")):match("^%s*(.-)%s*$") or "")
@@ -110,6 +109,19 @@ end
 
 local function normStr(s)
 	return string.lower(trimStr(s))
+end
+
+local function isAltReplyLeader()
+	if role ~= "alt" then return false end
+	local leader = nil
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr.Name ~= OwnerName then
+			if not leader or plr.UserId < leader.UserId then
+				leader = plr
+			end
+		end
+	end
+	return leader == LocalPlayer
 end
 
 local function isWhitelistedPlayer(plr)
@@ -183,28 +195,6 @@ local function resolvePlayerByShortName(query)
 		end
 	end
 	return bestPlr
-end
-
-local function getAltStaggerDelay()
-	local idx = 0
-	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr.Name ~= OwnerName then
-			if plr == LocalPlayer then return idx * 0.22 end
-			idx += 1
-		end
-	end
-	return 0
-end
-
-local function markSharedSeen(msg)
-	if typeof(msg) ~= "string" or msg == "" then return end
-	recentSharedMessages[msg] = os.clock()
-end
-
-local function wasSharedRecently(msg, windowSec)
-	if typeof(msg) ~= "string" or msg == "" then return false end
-	local t = recentSharedMessages[msg]
-	return t and (os.clock() - t) <= (windowSec or 4.5) or false
 end
 
 -- ==========================================
@@ -369,7 +359,6 @@ end
 
 local function sendRawChat(message)
 	if isUnloaded or typeof(message) ~= "string" or #message == 0 then return end
-	markSharedSeen(message)
 	pcall(function()
 		if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
 			local tc = TextChatService:FindFirstChild("TextChannels")
@@ -388,17 +377,10 @@ local function sendAntiTagChat(rawText)
 	if role == "alt" then sendRawChat(antiTagText(rawText)) end
 end
 
-local function sendDeduplicatedSharedChat(rawText)
-	if isUnloaded or role ~= "alt" then return end
+local function sendLeaderSharedChat(rawText)
+	if isUnloaded or not isAltReplyLeader() then return end
 	local cleaned = antiTagText(rawText)
-	if cleaned == "" then return end
-	task.spawn(function()
-		local stagger = getAltStaggerDelay()
-		if stagger > 0 then task.wait(stagger) end
-		if isUnloaded or role ~= "alt" then return end
-		if wasSharedRecently(cleaned, 4.5) then return end
-		sendRawChat(cleaned)
-	end)
+	if cleaned ~= "" then sendRawChat(cleaned) end
 end
 
 -- ==========================================
@@ -1149,7 +1131,7 @@ local function sendSelectedPointWithSymbol(slotIdx, symText)
 end
 
 local function announceCommands(isEN)
-	if role ~= "alt" then return end
+	if not isAltReplyLeader() then return end
 	local lines = isEN and {
 		"Commands: re, stop, tspeed:{num}, dspeed:{num}, autobase_y, basey:{num}, toggle_scan, tfreeze",
 		"More: r97:{s}, go97:{s}, r0:{s}, go0:{s}, tr97, tr0, ena_lowreset, go, upd, cmd_ta, cmd_tv",
@@ -1160,14 +1142,9 @@ local function announceCommands(isEN)
 		"Whitelist: whitelistadd:{ten}, whitelistdel:{ten}, whitelist",
 	}
 	task.spawn(function()
-		local stagger = getAltStaggerDelay()
-		if stagger > 0 then task.wait(stagger) end
 		for _, line in ipairs(lines) do
-			if isUnloaded or role ~= "alt" then return end
-			local cleaned = antiTagText(line)
-			if not wasSharedRecently(cleaned, 6) then
-				sendRawChat(cleaned)
-			end
+			if isUnloaded or not isAltReplyLeader() then return end
+			sendRawChat(antiTagText(line))
 			task.wait(0.85)
 		end
 	end)
@@ -1212,7 +1189,7 @@ local function handleAuthorizedChatCommand(rawMsg, senderName)
 			local finalName = targetPlr and targetPlr.Name or query
 			local added = addToWhitelistExact(finalName)
 			saveConfig()
-			sendDeduplicatedSharedChat(added and ("Added whitelist: " .. finalName) or ("Already/Invalid whitelist: " .. query))
+			sendLeaderSharedChat(added and ("Added whitelist: " .. finalName) or ("Already/Invalid whitelist: " .. query))
 			return
 		end
 
@@ -1220,13 +1197,13 @@ local function handleAuthorizedChatCommand(rawMsg, senderName)
 		if wlDelArg then
 			local removed = removeFromWhitelistMatching(wlDelArg)
 			saveConfig()
-			sendDeduplicatedSharedChat(removed and ("Removed whitelist: " .. table.concat(removed, ", ")) or ("Not found in whitelist: " .. trimStr(wlDelArg)))
+			sendLeaderSharedChat(removed and ("Removed whitelist: " .. table.concat(removed, ", ")) or ("Not found in whitelist: " .. trimStr(wlDelArg)))
 			return
 		end
 
 		if lower == "$whitelist" or lower == "whitelist" then
 			local txt = #commandWhitelist > 0 and ("Whitelist: " .. table.concat(commandWhitelist, ", ")) or "Whitelist is empty"
-			sendDeduplicatedSharedChat(txt)
+			sendLeaderSharedChat(txt)
 			return
 		end
 

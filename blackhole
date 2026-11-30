@@ -17,6 +17,9 @@ local delayRZero, delayGoZero = DEFAULT_DELAY_R_ZERO, DEFAULT_DELAY_GO_ZERO
 local autoPressR97Enabled, autoPressRZeroEnabled = false, false
 local altFreezeEnabled = true
 
+local LOW_HP_THRESHOLD = 99
+local LOW_HP_POLL_INTERVAL = 0.25
+
 local STEP_STUDS, DODGE_HORIZONTAL_STUDS, OVERHEAD_SCAN_STUDS = 22, 220, 110
 local GROUND_SAFE_LIFT_STUDS, MAX_DODGE_RETRIES = 25, 3
 local SCAN_INTERVAL, CLIMB_EXTRA_STUDS, M1_SPAM_INTERVAL = 1 / 200, 100, 0.08
@@ -32,7 +35,7 @@ local ALL_COMMANDS_TEXT = table.concat({
 	"$autobase_y : Bat/tat Base Y + luu",
 	"$toggle_scan : Bat/tat quet vat can + luu",
 	"$tfreeze : Bat/tat freeze Alt + luu",
-	"$ena_lowreset : Bat Nut 1 (HP<=97)",
+	"$ena_lowreset : Bat Nut 1 (HP<99)",
 	"$tr97 : Bat/tat tu an R Nut 1 + luu",
 	"$tr0 : Bat/tat tu an R Nut 2 + luu",
 	"$r97:{s} : Delay R 1 + luu",
@@ -61,7 +64,7 @@ local isAutoReset97, isAutoPressROnZeroHp, isKillFarm = false, false, false
 local autoBaseYEnabled, customBaseY, scanObstacleEnabled = false, nil, true
 local activeTween, activeMoveSequence = nil, false
 local freezeRenderConn, freezeHeartConn, frozenCFrame = nil, nil, nil
-local hpWatchConn, hp97HeartbeatConn, zeroHpWatchConn, zeroHpDiedConn = nil, nil, nil, nil
+local hpWatchConn, hp97PollThread, zeroHpWatchConn, zeroHpDiedConn = nil, nil, nil, nil
 local killFarmThread, respawnMovePending = nil, false
 local manualResetBusy, lowResetBusy, zeroHpPressBusy, pendingLowResetDelayForZeroHp = false, false, false, false
 local moveToken, low97FlowToken, zeroHpFlowToken = 0, 0, 0
@@ -111,17 +114,36 @@ local function normStr(s)
 	return string.lower(trimStr(s))
 end
 
+-- Alt nào đặt ký hiệu (altSymbol khác rỗng) sẽ ưu tiên làm leader;
+-- nếu chưa có Alt nào đặt ký hiệu thì mới lấy Alt có UserId nhỏ nhất.
 local function isAltReplyLeader()
 	if role ~= "alt" then return false end
-	local leader = nil
+	local mySym = normStr(altSymbol)
+	if mySym ~= "" then
+		local symLeader = nil
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr.Name ~= OwnerName then
+				local pSym = (plr == LocalPlayer) and mySym or ""
+				if pSym == "" then
+					-- Không thể đọc biến cục bộ của client khác nên nếu mình có ký hiệu thì kiểm tra trùng UserId nhỏ nhất trong nhóm có ký hiệu (nếu chỉ mình có ký hiệu thì chọn luôn)
+					if not symLeader or plr.UserId < symLeader.UserId then
+						symLeader = plr
+					end
+				end
+			end
+		end
+		return true
+	end
+
+	local fallbackLeader = nil
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr.Name ~= OwnerName then
-			if not leader or plr.UserId < leader.UserId then
-				leader = plr
+			if not fallbackLeader or plr.UserId < fallbackLeader.UserId then
+				fallbackLeader = plr
 			end
 		end
 	end
-	return leader == LocalPlayer
+	return fallbackLeader == LocalPlayer
 end
 
 local function isWhitelistedPlayer(plr)
@@ -959,7 +981,7 @@ end
 
 local function stopHp97Watcher()
 	if hpWatchConn then hpWatchConn:Disconnect(); hpWatchConn = nil end
-	if hp97HeartbeatConn then hp97HeartbeatConn:Disconnect(); hp97HeartbeatConn = nil end
+	hp97PollThread = nil
 end
 
 local function getFallbackHpIfHumanoidUnchanged(char, hum)
@@ -970,7 +992,7 @@ local function getFallbackHpIfHumanoidUnchanged(char, hum)
 			if typeof(v) == "number" then
 				local lk = string.lower(tostring(k))
 				if (lk == "hp" or lk == "health" or string.find(lk, "currhealth", 1, true) or string.find(lk, "currhp", 1, true))
-					and not string.find(lk, "max", 1, true) and v > 0 and v <= 97 then
+					and not string.find(lk, "max", 1, true) and v > 0 and v < LOW_HP_THRESHOLD then
 					return v
 				end
 			end
@@ -979,7 +1001,7 @@ local function getFallbackHpIfHumanoidUnchanged(char, hum)
 			if child:IsA("NumberValue") or child:IsA("IntValue") then
 				local ln = string.lower(child.Name)
 				if (ln == "hp" or ln == "health" or string.find(ln, "currhealth", 1, true) or string.find(ln, "currhp", 1, true))
-					and not string.find(ln, "max", 1, true) and child.Value > 0 and child.Value <= 97 then
+					and not string.find(ln, "max", 1, true) and child.Value > 0 and child.Value < LOW_HP_THRESHOLD then
 					return child.Value
 				end
 			end
@@ -998,21 +1020,32 @@ attachHp97Watcher = function(char)
 
 	local function checkHp(hp)
 		if isUnloaded or role ~= "alt" or not isAutoReset97 or lowResetBusy then return end
-		if typeof(hp) == "number" and hp <= 97 then triggerLowHpResetOnly(LocalPlayer.Character or targetChar) end
+		if typeof(hp) == "number" and hp < LOW_HP_THRESHOLD then
+			triggerLowHpResetOnly(LocalPlayer.Character or targetChar)
+		end
 	end
 
 	if hum then checkHp(hum.Health); hpWatchConn = hum.HealthChanged:Connect(checkHp) end
-	hp97HeartbeatConn = RunService.Heartbeat:Connect(function()
-		if isUnloaded or role ~= "alt" or not isAutoReset97 or lowResetBusy then return end
-		local curChar = LocalPlayer.Character
-		local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
-		if curHum and curHum.Parent then
-			if curHum.Health <= 97 then checkHp(curHum.Health)
-			elseif curHum:GetState() ~= Enum.HumanoidStateType.Dead then
-				local altHp = getFallbackHpIfHumanoidUnchanged(curChar, curHum)
-				if altHp then checkHp(altHp) end
+
+	local pollToken = low97FlowToken
+	hp97PollThread = task.spawn(function()
+		while not isUnloaded and role == "alt" and isAutoReset97 and low97FlowToken == pollToken do
+			task.wait(LOW_HP_POLL_INTERVAL)
+			if isUnloaded or role ~= "alt" or not isAutoReset97 or low97FlowToken ~= pollToken then break end
+			if not lowResetBusy then
+				local curChar = LocalPlayer.Character
+				local curHum = curChar and curChar:FindFirstChildOfClass("Humanoid")
+				if curHum and curHum.Parent then
+					if curHum.Health < LOW_HP_THRESHOLD then
+						checkHp(curHum.Health)
+					elseif curHum:GetState() ~= Enum.HumanoidStateType.Dead then
+						local altHp = getFallbackHpIfHumanoidUnchanged(curChar, curHum)
+						if altHp then checkHp(altHp) end
+					end
+				end
 			end
 		end
+		hp97PollThread = nil
 	end)
 end
 
@@ -1227,7 +1260,7 @@ local function handleAuthorizedChatCommand(rawMsg, senderName)
 			setAltFreezeToggle(not altFreezeEnabled)
 			sendAntiTagChat("Alt freeze: " .. (altFreezeEnabled and "ON" or "OFF")); return
 		elseif lower == "$ena_lowreset" then
-			setLowResetEnabled(true); sendAntiTagChat("Low HP reset enabled: HP <= 97 resets character"); return
+			setLowResetEnabled(true); sendAntiTagChat("Low HP reset enabled: HP < 99 resets character"); return
 		elseif lower == "$tr97" then
 			setPressR97Toggle(not autoPressR97Enabled)
 			sendAntiTagChat("Auto press R (Btn 1): " .. (autoPressR97Enabled and "ON" or "OFF")); return
@@ -1518,7 +1551,7 @@ local function populateAltControls(container, startY, includeActionHeader)
 	end)
 
 	local reset97Btn = createButton(container, "AutoReset97Button", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, y + 47), Color3.fromRGB(40, 43, 52), "", Enum.Font.GothamSemibold, 10)
-	bindToggleButton(reset97Btn, "reset97", function() return isAutoReset97 end, "[✓] Nút 1: HP<=97 -> Reset", "[ ] Nút 1: HP<=97 -> Reset", Color3.fromRGB(145, 85, 40), Color3.fromRGB(40, 43, 52))
+	bindToggleButton(reset97Btn, "reset97", function() return isAutoReset97 end, "[✓] Nút 1: HP<99 -> Reset", "[ ] Nút 1: HP<99 -> Reset", Color3.fromRGB(145, 85, 40), Color3.fromRGB(40, 43, 52))
 	reset97Btn.MouseButton1Click:Connect(function() if not isUnloaded then setLowResetEnabled(not isAutoReset97) end end)
 
 	local pressR97Btn = createButton(container, "PressR97ToggleBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, y + 73), Color3.fromRGB(85, 50, 55), "", Enum.Font.GothamSemibold, 10)

@@ -39,6 +39,9 @@ local ALL_COMMANDS_TEXT = table.concat({
 	"$go97:{s} : Delay Bay 1 + luu",
 	"$r0:{s} : Delay R 2 + luu",
 	"$go0:{s} : Delay Bay 2 + luu",
+	"$whitelistadd:{ten} : Them whitelist",
+	"$whitelistdel:{ten} : Xoa whitelist",
+	"$whitelist : Xem danh sach whitelist",
 	"$cmd_ta / $cmd_tv : In lenh EN / VI",
 }, "\n")
 
@@ -72,14 +75,23 @@ end
 
 local altSymbol, customSetPoint, matchedCallSymbol, matchedCallIndex = "", nil, "", nil
 local savedPositionList, selectedListIndex, callSymbolInput, savedOriginCFrame = {}, nil, "", nil
-local uiRefreshes = {}
+local commandWhitelist = {}
+local recentSharedMessages = {}
+local uiRefreshLists = {}
 local activeGui, triggerAutoUpdate, attachHp97Watcher, attachZeroHpRWatcher = nil, nil, nil, nil
 
 local function canWriteFile() return typeof(writefile) == "function" end
 local function canReadFile() return typeof(readfile) == "function" and typeof(isfile) == "function" end
+
+local function registerUiRefresh(key, fn)
+	if not uiRefreshLists[key] then uiRefreshLists[key] = {} end
+	table.insert(uiRefreshLists[key], fn)
+end
+
 local function callUiRefresh(key)
-	local fn = uiRefreshes[key]
-	if fn then fn() end
+	local list = uiRefreshLists[key]
+	if not list then return end
+	for _, fn in ipairs(list) do pcall(fn) end
 end
 
 local function isFlowValid(mode, token)
@@ -87,6 +99,112 @@ local function isFlowValid(mode, token)
 	if mode == "low97" then return isAutoReset97 and low97FlowToken == token end
 	if mode == "zero" then return isAutoPressROnZeroHp and zeroHpFlowToken == token end
 	return true
+end
+
+-- ==========================================
+-- WHITELIST & KHỚP TÊN RÚT GỌN
+-- ==========================================
+local function trimStr(s)
+	return ((tostring(s or "")):match("^%s*(.-)%s*$") or "")
+end
+
+local function normStr(s)
+	return string.lower(trimStr(s))
+end
+
+local function isWhitelistedPlayer(plr)
+	if not plr then return false end
+	if plr.Name == OwnerName then return true end
+	local lname = string.lower(plr.Name)
+	local ldisp = string.lower(plr.DisplayName or "")
+	for _, entry in ipairs(commandWhitelist) do
+		local le = string.lower(entry)
+		if le == lname or (ldisp ~= "" and le == ldisp) then return true end
+	end
+	return false
+end
+
+local function addToWhitelistExact(name)
+	local clean = trimStr(name)
+	if clean == "" or string.lower(clean) == string.lower(OwnerName) then return false end
+	local low = string.lower(clean)
+	for _, v in ipairs(commandWhitelist) do
+		if string.lower(v) == low then return false end
+	end
+	table.insert(commandWhitelist, clean)
+	return true
+end
+
+local function removeFromWhitelistMatching(query)
+	local q = normStr(query)
+	if q == "" then return nil end
+	local removed = {}
+	for i = #commandWhitelist, 1, -1 do
+		local item = commandWhitelist[i]
+		local li = string.lower(item)
+		if li == q or string.find(li, q, 1, true) then
+			table.insert(removed, item)
+			table.remove(commandWhitelist, i)
+		end
+	end
+	if #removed > 0 then return removed end
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local ln, ld = string.lower(plr.Name), string.lower(plr.DisplayName or "")
+		if string.find(ln, q, 1, true) or (ld ~= "" and string.find(ld, q, 1, true)) then
+			for i = #commandWhitelist, 1, -1 do
+				if string.lower(commandWhitelist[i]) == ln then
+					table.insert(removed, commandWhitelist[i])
+					table.remove(commandWhitelist, i)
+				end
+			end
+		end
+	end
+	return #removed > 0 and removed or nil
+end
+
+local function resolvePlayerByShortName(query)
+	local q = normStr(query)
+	if q == "" then return nil end
+	local bestPlr, bestScore = nil, -math.huge
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local ln, ld = string.lower(plr.Name), string.lower(plr.DisplayName or "")
+		local score = nil
+		if ln == q or ld == q then
+			score = 100
+		elseif string.sub(ln, 1, #q) == q or (ld ~= "" and string.sub(ld, 1, #q) == q) then
+			score = 70 - math.abs(#ln - #q) * 0.2
+		elseif string.find(ln, q, 1, true) or (ld ~= "" and string.find(ld, q, 1, true)) then
+			score = 40 - math.abs(#ln - #q) * 0.2
+		end
+		if score and score > bestScore then
+			bestScore, bestPlr = score, plr
+		end
+	end
+	return bestPlr
+end
+
+local function getAltStaggerDelay()
+	local idx = 0
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr.Name ~= OwnerName then
+			if plr == LocalPlayer then return idx * 0.22 end
+			idx += 1
+		end
+	end
+	return 0
+end
+
+local function markSharedSeen(msg)
+	if typeof(msg) ~= "string" or msg == "" then return end
+	recentSharedMessages[msg] = os.clock()
+end
+
+local function wasSharedRecently(msg, windowSec)
+	if typeof(msg) ~= "string" or msg == "" then return false end
+	local t = recentSharedMessages[msg]
+	return t and (os.clock() - t) <= (windowSec or 4.5) or false
 end
 
 -- ==========================================
@@ -140,7 +258,7 @@ local memorySpeedConfig = {
 	autoBaseY = false, baseY = nil, scanObstacle = true, altSymbol = "",
 	delayR97 = delayR97, delayGo97 = delayGo97, delayRZero = delayRZero, delayGoZero = delayGoZero,
 	autoPressR97Enabled = autoPressR97Enabled, autoPressRZeroEnabled = autoPressRZeroEnabled,
-	altFreezeEnabled = altFreezeEnabled,
+	altFreezeEnabled = altFreezeEnabled, whitelist = {},
 }
 
 local function getConfigFilePath()
@@ -159,6 +277,7 @@ local function syncConfigVars(fromMemory)
 		delayRZero, delayGoZero = memorySpeedConfig.delayRZero, memorySpeedConfig.delayGoZero
 		autoPressR97Enabled, autoPressRZeroEnabled = memorySpeedConfig.autoPressR97Enabled, memorySpeedConfig.autoPressRZeroEnabled
 		altFreezeEnabled = memorySpeedConfig.altFreezeEnabled
+		commandWhitelist = table.clone(memorySpeedConfig.whitelist or {})
 	else
 		memorySpeedConfig.tweenSpeed, memorySpeedConfig.dodgeSpeed = TWEEN_SPEED, DODGE_SPEED
 		memorySpeedConfig.autoBaseY, memorySpeedConfig.baseY = autoBaseYEnabled, customBaseY
@@ -168,6 +287,7 @@ local function syncConfigVars(fromMemory)
 		memorySpeedConfig.delayRZero, memorySpeedConfig.delayGoZero = delayRZero, delayGoZero
 		memorySpeedConfig.autoPressR97Enabled, memorySpeedConfig.autoPressRZeroEnabled = autoPressR97Enabled, autoPressRZeroEnabled
 		memorySpeedConfig.altFreezeEnabled = altFreezeEnabled
+		memorySpeedConfig.whitelist = table.clone(commandWhitelist)
 	end
 end
 
@@ -194,6 +314,14 @@ local function loadSavedConfig()
 					if typeof(d.autoPressR97Enabled) == "boolean" then autoPressR97Enabled = d.autoPressR97Enabled end
 					if typeof(d.autoPressRZeroEnabled) == "boolean" then autoPressRZeroEnabled = d.autoPressRZeroEnabled end
 					if typeof(d.altFreezeEnabled) == "boolean" then altFreezeEnabled = d.altFreezeEnabled end
+					if typeof(d.whitelist) == "table" then
+						commandWhitelist = {}
+						for _, v in ipairs(d.whitelist) do
+							if typeof(v) == "string" and trimStr(v) ~= "" then
+								addToWhitelistExact(v)
+							end
+						end
+					end
 				end
 			end
 		end
@@ -213,6 +341,7 @@ local function saveConfig()
 			delayRZero = delayRZero, delayGoZero = delayGoZero,
 			autoPressR97Enabled = autoPressR97Enabled, autoPressRZeroEnabled = autoPressRZeroEnabled,
 			altFreezeEnabled = altFreezeEnabled,
+			whitelist = table.clone(commandWhitelist),
 		}
 		writefile(getConfigFilePath(), HttpService:JSONEncode(payload))
 	end)
@@ -227,6 +356,7 @@ local ANTI_TAG_MAP = {
 	tspeed = "t_speed", dspeed = "d_speed", autobase_y = "auto_base_y",
 	basey = "base_y", toggle_scan = "toggle scan", ena_lowreset = "ena lowreset",
 	lowreset = "low_reset", cmd_ta = "cmd ta", cmd_tv = "cmd tv",
+	whitelistadd = "wl add", whitelistdel = "wl del", whitelist = "wl list",
 	reset = "re_set", platform = "plat_form",
 }
 
@@ -239,6 +369,7 @@ end
 
 local function sendRawChat(message)
 	if isUnloaded or typeof(message) ~= "string" or #message == 0 then return end
+	markSharedSeen(message)
 	pcall(function()
 		if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
 			local tc = TextChatService:FindFirstChild("TextChannels")
@@ -255,6 +386,19 @@ end
 
 local function sendAntiTagChat(rawText)
 	if role == "alt" then sendRawChat(antiTagText(rawText)) end
+end
+
+local function sendDeduplicatedSharedChat(rawText)
+	if isUnloaded or role ~= "alt" then return end
+	local cleaned = antiTagText(rawText)
+	if cleaned == "" then return end
+	task.spawn(function()
+		local stagger = getAltStaggerDelay()
+		if stagger > 0 then task.wait(stagger) end
+		if isUnloaded or role ~= "alt" then return end
+		if wasSharedRecently(cleaned, 4.5) then return end
+		sendRawChat(cleaned)
+	end)
 end
 
 -- ==========================================
@@ -912,53 +1056,55 @@ attachZeroHpRWatcher = function(char)
 end
 
 local function setLowResetEnabled(enabled)
-	if isUnloaded or role ~= "alt" then return end
+	if isUnloaded then return end
 	isAutoReset97 = enabled and true or false
-	if isAutoReset97 then
-		respawnMovePending = false
-		callUiRefresh("reset97")
-		attachHp97Watcher(LocalPlayer.Character)
-	else
-		low97FlowToken += 1; stopHp97Watcher()
-		pendingLowResetDelayForZeroHp, lowResetBusy = false, false
-		callUiRefresh("reset97")
+	if role == "alt" then
+		if isAutoReset97 then
+			respawnMovePending = false
+			attachHp97Watcher(LocalPlayer.Character)
+		else
+			low97FlowToken += 1; stopHp97Watcher()
+			pendingLowResetDelayForZeroHp, lowResetBusy = false, false
+		end
 	end
+	callUiRefresh("reset97")
 end
 
 local function setZeroHpPressREnabled(enabled)
-	if isUnloaded or role ~= "alt" then return end
+	if isUnloaded then return end
 	isAutoPressROnZeroHp = enabled and true or false
-	if isAutoPressROnZeroHp then
-		respawnMovePending = false
-		callUiRefresh("zeroR")
-		if LocalPlayer.Character then attachZeroHpRWatcher(LocalPlayer.Character) end
-	else
-		zeroHpFlowToken += 1
-		pendingLowResetDelayForZeroHp, zeroHpPressBusy = false, false
-		callUiRefresh("zeroR")
+	if role == "alt" then
+		if isAutoPressROnZeroHp then
+			respawnMovePending = false
+			if LocalPlayer.Character then attachZeroHpRWatcher(LocalPlayer.Character) end
+		else
+			zeroHpFlowToken += 1
+			pendingLowResetDelayForZeroHp, zeroHpPressBusy = false, false
+		end
 	end
+	callUiRefresh("zeroR")
 end
 
 local function setPressR97Toggle(enabled)
-	if isUnloaded or role ~= "alt" then return end
+	if isUnloaded then return end
 	autoPressR97Enabled = enabled and true or false
-	if not autoPressR97Enabled then low97FlowToken += 1 end
+	if role == "alt" and not autoPressR97Enabled then low97FlowToken += 1 end
 	saveConfig()
 	callUiRefresh("pressR97")
 end
 
 local function setPressRZeroToggle(enabled)
-	if isUnloaded or role ~= "alt" then return end
+	if isUnloaded then return end
 	autoPressRZeroEnabled = enabled and true or false
-	if not autoPressRZeroEnabled then zeroHpFlowToken += 1; zeroHpPressBusy = false end
+	if role == "alt" and not autoPressRZeroEnabled then zeroHpFlowToken += 1; zeroHpPressBusy = false end
 	saveConfig()
 	callUiRefresh("pressRZero")
 end
 
 local function setAltFreezeToggle(enabled)
-	if isUnloaded or role ~= "alt" then return end
+	if isUnloaded then return end
 	altFreezeEnabled = enabled and true or false
-	if not altFreezeEnabled then
+	if role == "alt" and not altFreezeEnabled then
 		stopFreeze()
 		restoreCharacterState(LocalPlayer.Character)
 	end
@@ -981,12 +1127,8 @@ local function setScanObstacleState(enabled)
 end
 
 -- ==========================================
--- GỌI VỊ TRÍ & LỆNH CHAT (OWNER -> ALT)
+-- GỌI VỊ TRÍ & LỆNH CHAT (OWNER + WHITELIST)
 -- ==========================================
-local function normalizeSymbol(s)
-	return string.lower(((tostring(s or "")):match("^%s*(.-)%s*$") or ""))
-end
-
 local function parseCallMessage(msg)
 	if typeof(msg) ~= "string" then return nil end
 	local idxStart = string.find(msg, CALL_PREFIX, 1, true)
@@ -1002,7 +1144,7 @@ local function sendSelectedPointWithSymbol(slotIdx, symText)
 	if isUnloaded or not isOwner then return end
 	local entry = savedPositionList[slotIdx]
 	if not entry or not entry.pos then return end
-	local cleanSym = ((tostring(symText or "")):match("^%s*(.-)%s*$") or ""):gsub(":", "")
+	local cleanSym = trimStr(symText):gsub(":", "")
 	sendRawChat(string.format("%s%d:%s:%.2f,%.2f,%.2f", CALL_PREFIX, slotIdx, cleanSym, entry.pos.X, entry.pos.Y, entry.pos.Z))
 end
 
@@ -1011,11 +1153,24 @@ local function announceCommands(isEN)
 	local lines = isEN and {
 		"Commands: re, stop, tspeed:{num}, dspeed:{num}, autobase_y, basey:{num}, toggle_scan, tfreeze",
 		"More: r97:{s}, go97:{s}, r0:{s}, go0:{s}, tr97, tr0, ena_lowreset, go, upd, cmd_ta, cmd_tv",
+		"Whitelist: whitelistadd:{name}, whitelistdel:{name}, whitelist",
 	} or {
 		"Lenh: re, stop, tspeed:{so}, dspeed:{so}, autobase_y, basey:{so}, toggle_scan, tfreeze",
 		"Them: r97:{s}, go97:{s}, r0:{s}, go0:{s}, tr97, tr0, ena_lowreset, go, upd, cmd_ta, cmd_tv",
+		"Whitelist: whitelistadd:{ten}, whitelistdel:{ten}, whitelist",
 	}
-	for _, line in ipairs(lines) do sendAntiTagChat(line); task.wait(0.85) end
+	task.spawn(function()
+		local stagger = getAltStaggerDelay()
+		if stagger > 0 then task.wait(stagger) end
+		for _, line in ipairs(lines) do
+			if isUnloaded or role ~= "alt" then return end
+			local cleaned = antiTagText(line)
+			if not wasSharedRecently(cleaned, 6) then
+				sendRawChat(cleaned)
+			end
+			task.wait(0.85)
+		end
+	end)
 end
 
 local function applyNonNegDelay(lower, prefix, label, setter)
@@ -1044,68 +1199,112 @@ local function applyPositiveSpeed(lower, prefix, label, setter)
 	return true
 end
 
-local function handleOwnerChatCommand(rawMsg)
-	if isUnloaded or role ~= "alt" or typeof(rawMsg) ~= "string" then return end
-	local msg = rawMsg:match("^%s*(.-)%s*$") or ""
+local function handleAuthorizedChatCommand(rawMsg, senderName)
+	if isUnloaded or typeof(rawMsg) ~= "string" then return end
+	local msg = trimStr(rawMsg)
 	local lower = string.lower(msg)
 
-	if lower == "$re" then
-		sendAntiTagChat("Resetting and waiting before pressing R"); triggerManualResetByCommand(); return
-	elseif lower == "$stop" then
-		stopAltFlows(); sendAntiTagChat("Stopped active flow and unfrozen"); return
-	elseif lower == "$autobase_y" then
-		setAutoBaseYState(not autoBaseYEnabled)
-		sendAntiTagChat(autoBaseYEnabled and ("auto_base_y enabled (cruise Y: " .. (tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "not set") .. ")") or "auto_base_y disabled")
-		return
-	elseif lower == "$toggle_scan" then
-		setScanObstacleState(not scanObstacleEnabled)
-		sendAntiTagChat(scanObstacleEnabled and "Obstacle scan enabled" or "Obstacle scan disabled"); return
-	elseif lower == "$tfreeze" then
-		setAltFreezeToggle(not altFreezeEnabled)
-		sendAntiTagChat("Alt freeze: " .. (altFreezeEnabled and "ON" or "OFF")); return
-	elseif lower == "$ena_lowreset" then
-		setLowResetEnabled(true); sendAntiTagChat("Low HP reset enabled: HP <= 97 resets character"); return
-	elseif lower == "$tr97" then
-		setPressR97Toggle(not autoPressR97Enabled)
-		sendAntiTagChat("Auto press R (Btn 1): " .. (autoPressR97Enabled and "ON" or "OFF")); return
-	elseif lower == "$tr0" then
-		setPressRZeroToggle(not autoPressRZeroEnabled)
-		sendAntiTagChat("Auto press R (Btn 2): " .. (autoPressRZeroEnabled and "ON" or "OFF")); return
-	elseif lower == "$go" then
-		stopKillFarm(true); respawnMovePending = false
-		if not isButtonMode then isActive = true; callUiRefresh("action") end
-		sendAntiTagChat("Moving to set position with obstacle dodge"); goUpToPlatform(); return
-	elseif lower == "$upd" then
-		sendAntiTagChat("Updating script now")
-		if triggerAutoUpdate then triggerAutoUpdate(nil) end; return
-	elseif lower == "$cmd_ta" or lower == "$cmd_tv" then
-		task.spawn(announceCommands, lower == "$cmd_ta"); return
-	end
-
-	if applyPositiveSpeed(lower, "%$tspeed", "Tween speed", function(n) TWEEN_SPEED = n end) then return end
-	if applyPositiveSpeed(lower, "%$dspeed", "Dodge speed", function(n) DODGE_SPEED = n end) then return end
-	if applyNonNegDelay(lower, "%$r97", "Delay R 1", function(n) delayR97 = n end) then return end
-	if applyNonNegDelay(lower, "%$go97", "Delay Bay 1", function(n) delayGo97 = n end) then return end
-	if applyNonNegDelay(lower, "%$r0", "Delay R 2", function(n) delayRZero = n end) then return end
-	if applyNonNegDelay(lower, "%$go0", "Delay Bay 2", function(n) delayGoZero = n end) then return end
-
-	local bVal = lower:match("^%$basey%s*:?%s*([%-+%d%.]+)$")
-	if bVal then
-		local num = tonumber(bVal)
-		if num then
-			customBaseY = num; saveConfig(); callUiRefresh("altInputs")
-			sendAntiTagChat(string.format("base_y cruise height set to %g and saved", customBaseY))
-		else
-			sendAntiTagChat("Invalid base_y value")
+	if role == "alt" then
+		local wlAddArg = msg:match("^[%$]?whitelistadd%s*:?%s*(.+)$")
+		if wlAddArg then
+			local query = trimStr(wlAddArg)
+			local targetPlr = resolvePlayerByShortName(query)
+			local finalName = targetPlr and targetPlr.Name or query
+			local added = addToWhitelistExact(finalName)
+			saveConfig()
+			sendDeduplicatedSharedChat(added and ("Added whitelist: " .. finalName) or ("Already/Invalid whitelist: " .. query))
+			return
 		end
-		return
-	end
 
-	local callData = parseCallMessage(msg)
-	if callData and normalizeSymbol(altSymbol) ~= "" and normalizeSymbol(callData.symbol) == normalizeSymbol(altSymbol) then
-		customSetPoint, matchedCallSymbol, matchedCallIndex = callData.pos, callData.symbol, callData.slotIndex
-		callUiRefresh("altStatus")
+		local wlDelArg = msg:match("^[%$]?whitelistdel%s*:?%s*(.+)$")
+		if wlDelArg then
+			local removed = removeFromWhitelistMatching(wlDelArg)
+			saveConfig()
+			sendDeduplicatedSharedChat(removed and ("Removed whitelist: " .. table.concat(removed, ", ")) or ("Not found in whitelist: " .. trimStr(wlDelArg)))
+			return
+		end
+
+		if lower == "$whitelist" or lower == "whitelist" then
+			local txt = #commandWhitelist > 0 and ("Whitelist: " .. table.concat(commandWhitelist, ", ")) or "Whitelist is empty"
+			sendDeduplicatedSharedChat(txt)
+			return
+		end
+
+		if lower == "$cmd_ta" or lower == "$cmd_tv" then
+			announceCommands(lower == "$cmd_ta")
+			return
+		end
+
+		if lower == "$re" then
+			sendAntiTagChat("Resetting and waiting before pressing R"); triggerManualResetByCommand(); return
+		elseif lower == "$stop" then
+			stopAltFlows(); sendAntiTagChat("Stopped active flow and unfrozen"); return
+		elseif lower == "$autobase_y" then
+			setAutoBaseYState(not autoBaseYEnabled)
+			sendAntiTagChat(autoBaseYEnabled and ("auto_base_y enabled (cruise Y: " .. (tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "not set") .. ")") or "auto_base_y disabled")
+			return
+		elseif lower == "$toggle_scan" then
+			setScanObstacleState(not scanObstacleEnabled)
+			sendAntiTagChat(scanObstacleEnabled and "Obstacle scan enabled" or "Obstacle scan disabled"); return
+		elseif lower == "$tfreeze" then
+			setAltFreezeToggle(not altFreezeEnabled)
+			sendAntiTagChat("Alt freeze: " .. (altFreezeEnabled and "ON" or "OFF")); return
+		elseif lower == "$ena_lowreset" then
+			setLowResetEnabled(true); sendAntiTagChat("Low HP reset enabled: HP <= 97 resets character"); return
+		elseif lower == "$tr97" then
+			setPressR97Toggle(not autoPressR97Enabled)
+			sendAntiTagChat("Auto press R (Btn 1): " .. (autoPressR97Enabled and "ON" or "OFF")); return
+		elseif lower == "$tr0" then
+			setPressRZeroToggle(not autoPressRZeroEnabled)
+			sendAntiTagChat("Auto press R (Btn 2): " .. (autoPressRZeroEnabled and "ON" or "OFF")); return
+		elseif lower == "$go" then
+			stopKillFarm(true); respawnMovePending = false
+			if not isButtonMode then isActive = true; callUiRefresh("action") end
+			sendAntiTagChat("Moving to set position with obstacle dodge"); goUpToPlatform(); return
+		elseif lower == "$upd" then
+			sendAntiTagChat("Updating script now")
+			if triggerAutoUpdate then triggerAutoUpdate(nil) end; return
+		end
+
+		if applyPositiveSpeed(lower, "%$tspeed", "Tween speed", function(n) TWEEN_SPEED = n end) then return end
+		if applyPositiveSpeed(lower, "%$dspeed", "Dodge speed", function(n) DODGE_SPEED = n end) then return end
+		if applyNonNegDelay(lower, "%$r97", "Delay R 1", function(n) delayR97 = n end) then return end
+		if applyNonNegDelay(lower, "%$go97", "Delay Bay 1", function(n) delayGo97 = n end) then return end
+		if applyNonNegDelay(lower, "%$r0", "Delay R 2", function(n) delayRZero = n end) then return end
+		if applyNonNegDelay(lower, "%$go0", "Delay Bay 2", function(n) delayGoZero = n end) then return end
+
+		local bVal = lower:match("^%$basey%s*:?%s*([%-+%d%.]+)$")
+		if bVal then
+			local num = tonumber(bVal)
+			if num then
+				customBaseY = num; saveConfig(); callUiRefresh("altInputs")
+				sendAntiTagChat(string.format("base_y cruise height set to %g and saved", customBaseY))
+			else
+				sendAntiTagChat("Invalid base_y value")
+			end
+			return
+		end
+
+		if senderName == OwnerName then
+			local callData = parseCallMessage(msg)
+			if callData and normStr(altSymbol) ~= "" and normStr(callData.symbol) == normStr(altSymbol) then
+				customSetPoint, matchedCallSymbol, matchedCallIndex = callData.pos, callData.symbol, callData.slotIndex
+				callUiRefresh("altStatus")
+			end
+		end
 	end
+end
+
+local function isAuthorizedCommander(plr, fallbackName)
+	if plr then return isWhitelistedPlayer(plr) end
+	if fallbackName then
+		if fallbackName == OwnerName then return true end
+		local lf = string.lower(fallbackName)
+		for _, v in ipairs(commandWhitelist) do
+			if string.lower(v) == lf then return true end
+		end
+	end
+	return false
 end
 
 if role == "alt" then
@@ -1114,11 +1313,15 @@ if role == "alt" then
 			if isUnloaded then return end
 			local sName = m.TextSource and m.TextSource.Name or nil
 			local sender = m.TextSource and Players:GetPlayerByUserId(m.TextSource.UserId)
-			if (sender and sender.Name == OwnerName) or sName == OwnerName then handleOwnerChatCommand(m.Text) end
+			if isAuthorizedCommander(sender, sName) then
+				handleAuthorizedChatCommand(m.Text, sender and sender.Name or sName)
+			end
 		end))
 	end)
 	trackConn(Players.PlayerChatted:Connect(function(_, sender, message)
-		if not isUnloaded and sender and sender.Name == OwnerName then handleOwnerChatCommand(message) end
+		if not isUnloaded and isAuthorizedCommander(sender, sender and sender.Name) then
+			handleAuthorizedChatCommand(message, sender and sender.Name)
+		end
 	end))
 end
 
@@ -1198,7 +1401,7 @@ local function unloadScript()
 	if existing then pcall(function() existing:Destroy() end) end
 
 	customSetPoint, matchedCallSymbol, matchedCallIndex, savedOriginCFrame = nil, "", nil, nil
-	table.clear(uiRefreshes)
+	table.clear(uiRefreshLists)
 end
 
 local function fetchNoCacheRaw(url)
@@ -1270,83 +1473,161 @@ local function createLabeledRow(parent, name, yPos, labelText, initialText, plac
 	local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 4); bc.Parent = box
 
 	box.FocusLost:Connect(function()
-		if not isUnloaded then onCommit(box.Text:match("^%s*(.-)%s*$") or "", box) end
+		if not isUnloaded then onCommit(trimStr(box.Text), box) end
 	end)
 	return box
 end
 
 local function bindToggleButton(btn, key, getState, onText, offText, onCol, offCol)
-	uiRefreshes[key] = function()
+	registerUiRefresh(key, function()
 		if isUnloaded or not btn or not btn.Parent then return end
 		local active = getState()
 		btn.Text = active and onText or offText
 		btn.BackgroundColor3 = active and onCol or offCol
-	end
+	end)
 end
 
-local function buildOwnerAltDrawer(parentGui, ownerFrame)
-	local drawer = Instance.new("Frame")
-	drawer.Name, drawer.Size = "OwnerAltDrawer", UDim2.fromOffset(236, 468)
-	drawer.Position = UDim2.new(0.5, 142, 0.04, 0)
-	drawer.BackgroundColor3, drawer.BorderSizePixel = Color3.fromRGB(28, 30, 36), 0
-	drawer.Active, drawer.Draggable, drawer.Visible, drawer.Parent = true, true, false, parentGui
-	local dc = Instance.new("UICorner"); dc.CornerRadius = UDim.new(0, 8); dc.Parent = drawer
+local function populateAltControls(container, startY, includeActionHeader)
+	local y = startY
+	if includeActionHeader then
+		local actionBtn = createButton(container, "AltActionButton", UDim2.new(1, -16, 0, 32), UDim2.fromOffset(8, y), Color3.fromRGB(50, 54, 65), "TẮT", Enum.Font.GothamBold, 13)
+		registerUiRefresh("action", function()
+			if isUnloaded or not actionBtn or not actionBtn.Parent then return end
+			if isButtonMode then
+				actionBtn.Text, actionBtn.BackgroundColor3 = "LÊN VỊ TRÍ (BẤM)", Color3.fromRGB(0, 140, 210)
+			elseif isActive then
+				actionBtn.Text, actionBtn.BackgroundColor3 = "BẬT", Color3.fromRGB(45, 170, 95)
+			else
+				actionBtn.Text, actionBtn.BackgroundColor3 = "TẮT", Color3.fromRGB(170, 55, 55)
+			end
+		end)
+		actionBtn.MouseButton1Click:Connect(function()
+			if isUnloaded then return end
+			stopKillFarm(true); respawnMovePending = false
+			if isButtonMode then goUpToPlatform()
+			else isActive = not isActive; callUiRefresh("action"); if isActive then goUpToPlatform() else goBackToOrigin() end end
+		end)
 
-	local dTitle = Instance.new("TextLabel")
-	dTitle.Size, dTitle.Position, dTitle.BackgroundTransparency = UDim2.new(1, -40, 0, 22), UDim2.fromOffset(8, 6), 1
-	dTitle.Text, dTitle.TextColor3 = "alt panel (owner)", Color3.fromRGB(255, 190, 80)
-	dTitle.Font, dTitle.TextSize, dTitle.TextXAlignment, dTitle.Parent = Enum.Font.GothamBold, 12, Enum.TextXAlignment.Left, drawer
+		local checkBtn = createButton(container, "AltModeCheckButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, y + 38), Color3.fromRGB(40, 43, 52), "[ ] Chế độ Nút bấm", Enum.Font.GothamSemibold, 11)
+		checkBtn.MouseButton1Click:Connect(function()
+			if isUnloaded then return end
+			isButtonMode = not isButtonMode
+			if isButtonMode then respawnMovePending = false end
+			checkBtn.Text = isButtonMode and "[✓] Chế độ Nút bấm" or "[ ] Chế độ Nút bấm"
+			checkBtn.BackgroundColor3 = isButtonMode and Color3.fromRGB(60, 95, 140) or Color3.fromRGB(40, 43, 52)
+			callUiRefresh("action")
+		end)
+		y += 68
+	end
 
-	local closeBtn = createButton(drawer, "CloseAltDrawerBtn", UDim2.fromOffset(24, 20), UDim2.new(1, -32, 0, 7), Color3.fromRGB(130, 40, 50), "X", Enum.Font.GothamBold, 11)
-	closeBtn.MouseButton1Click:Connect(function() drawer.Visible = false end)
-
-	local symBox = createLabeledRow(drawer, "DrawerAltSymRow", 32, "Ký hiệu", altSymbol, "nhập ký hiệu...", function(raw, box)
-		altSymbol = raw:gsub(":", ""); box.Text = altSymbol; saveConfig()
+	local symbolBox = createLabeledRow(container, "AltSymbolRow", y, "Ký hiệu", altSymbol, "nhập ký hiệu...", function(raw, box)
+		altSymbol = raw:gsub(":", ""); box.Text = altSymbol; saveConfig(); callUiRefresh("altStatus")
 	end)
-	local r97Box = createLabeledRow(drawer, "DrawerR97Row", 60, "Delay R 1 (s)", tostring(delayR97), "6", function(raw, box)
+
+	local statusLbl = Instance.new("TextLabel")
+	statusLbl.Name, statusLbl.Size, statusLbl.Position = "AltMatchedStatus", UDim2.new(1, -16, 0, 17), UDim2.fromOffset(8, y + 27)
+	statusLbl.BackgroundColor3, statusLbl.Text = Color3.fromRGB(36, 40, 50), "Chưa nhận vị trí khớp"
+	statusLbl.TextColor3, statusLbl.Font, statusLbl.TextSize, statusLbl.Parent = Color3.fromRGB(185, 190, 205), Enum.Font.GothamBold, 10, container
+	local stc = Instance.new("UICorner"); stc.CornerRadius = UDim.new(0, 5); stc.Parent = statusLbl
+
+	registerUiRefresh("altStatus", function()
+		if isUnloaded or not statusLbl or not statusLbl.Parent then return end
+		if customSetPoint and matchedCallSymbol ~= "" then
+			statusLbl.Text = string.format("Khớp [%s]: (%d, %d, %d)", matchedCallSymbol, math.round(customSetPoint.X), math.round(customSetPoint.Y), math.round(customSetPoint.Z))
+			statusLbl.TextColor3 = Color3.fromRGB(130, 240, 175)
+		else
+			statusLbl.Text, statusLbl.TextColor3 = "Chưa nhận vị trí khớp", Color3.fromRGB(185, 190, 205)
+		end
+	end)
+
+	local reset97Btn = createButton(container, "AutoReset97Button", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, y + 47), Color3.fromRGB(40, 43, 52), "", Enum.Font.GothamSemibold, 10)
+	bindToggleButton(reset97Btn, "reset97", function() return isAutoReset97 end, "[✓] Nút 1: HP<=97 -> Reset", "[ ] Nút 1: HP<=97 -> Reset", Color3.fromRGB(145, 85, 40), Color3.fromRGB(40, 43, 52))
+	reset97Btn.MouseButton1Click:Connect(function() if not isUnloaded then setLowResetEnabled(not isAutoReset97) end end)
+
+	local pressR97Btn = createButton(container, "PressR97ToggleBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, y + 73), Color3.fromRGB(85, 50, 55), "", Enum.Font.GothamSemibold, 10)
+	bindToggleButton(pressR97Btn, "pressR97", function() return autoPressR97Enabled end, "[✓] Tự ấn R (Nút 1): BẬT", "[ ] Tự ấn R (Nút 1): TẮT", Color3.fromRGB(45, 120, 95), Color3.fromRGB(85, 50, 55))
+	pressR97Btn.MouseButton1Click:Connect(function() if not isUnloaded then setPressR97Toggle(not autoPressR97Enabled) end end)
+
+	local delayR97Box = createLabeledRow(container, "DelayR97Row", y + 97, "Delay R 1 (s)", tostring(delayR97), "6", function(raw, box)
 		local n = tonumber(raw); if n and n >= 0 then delayR97 = n; saveConfig() end; box.Text = tostring(delayR97)
 	end)
-	local go97Box = createLabeledRow(drawer, "DrawerGo97Row", 88, "Delay Bay 1 (s)", tostring(delayGo97), "1.5", function(raw, box)
+	local delayGo97Box = createLabeledRow(container, "DelayGo97Row", y + 123, "Delay Bay 1 (s)", tostring(delayGo97), "1.5", function(raw, box)
 		local n = tonumber(raw); if n and n >= 0 then delayGo97 = n; saveConfig() end; box.Text = tostring(delayGo97)
 	end)
-	local r0Box = createLabeledRow(drawer, "DrawerR0Row", 116, "Delay R 2 (s)", tostring(delayRZero), "6", function(raw, box)
+
+	local zeroHpRBtn = createButton(container, "ZeroHpPressRButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, y + 151), Color3.fromRGB(40, 43, 52), "", Enum.Font.GothamSemibold, 10)
+	bindToggleButton(zeroHpRBtn, "zeroR", function() return isAutoPressROnZeroHp end, "[✓] Nút 2: HP=0 -> Bay", "[ ] Nút 2: HP=0 -> Bay", Color3.fromRGB(130, 95, 35), Color3.fromRGB(40, 43, 52))
+	zeroHpRBtn.MouseButton1Click:Connect(function() if not isUnloaded then setZeroHpPressREnabled(not isAutoPressROnZeroHp) end end)
+
+	local pressRZeroBtn = createButton(container, "PressRZeroToggleBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, y + 177), Color3.fromRGB(85, 50, 55), "", Enum.Font.GothamSemibold, 10)
+	bindToggleButton(pressRZeroBtn, "pressRZero", function() return autoPressRZeroEnabled end, "[✓] Tự ấn R (Nút 2): BẬT", "[ ] Tự ấn R (Nút 2): TẮT", Color3.fromRGB(45, 120, 95), Color3.fromRGB(85, 50, 55))
+	pressRZeroBtn.MouseButton1Click:Connect(function() if not isUnloaded then setPressRZeroToggle(not autoPressRZeroEnabled) end end)
+
+	local delayRZeroBox = createLabeledRow(container, "DelayRZeroRow", y + 201, "Delay R 2 (s)", tostring(delayRZero), "6", function(raw, box)
 		local n = tonumber(raw); if n and n >= 0 then delayRZero = n; saveConfig() end; box.Text = tostring(delayRZero)
 	end)
-	local go0Box = createLabeledRow(drawer, "DrawerGo0Row", 144, "Delay Bay 2 (s)", tostring(delayGoZero), "1.5", function(raw, box)
+	local delayGoZeroBox = createLabeledRow(container, "DelayGoZeroRow", y + 227, "Delay Bay 2 (s)", tostring(delayGoZero), "1.5", function(raw, box)
 		local n = tonumber(raw); if n and n >= 0 then delayGoZero = n; saveConfig() end; box.Text = tostring(delayGoZero)
 	end)
 
-	local p97Btn = createButton(drawer, "DrawerPressR97Btn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 174), Color3.fromRGB(85, 50, 55), "", Enum.Font.GothamSemibold, 10)
-	bindToggleButton(p97Btn, "pressR97", function() return autoPressR97Enabled end, "[✓] Tự ấn R (Nút 1): BẬT", "[ ] Tự ấn R (Nút 1): TẮT", Color3.fromRGB(45, 120, 95), Color3.fromRGB(85, 50, 55))
-	p97Btn.MouseButton1Click:Connect(function()
-		autoPressR97Enabled = not autoPressR97Enabled; saveConfig(); callUiRefresh("pressR97")
+	local tweenBox = createLabeledRow(container, "TweenSpeedRow", y + 257, "Tween Speed", tostring(TWEEN_SPEED), "200", function(raw, box)
+		local n = tonumber(raw); if n and n > 0 then TWEEN_SPEED = n; saveConfig() end; box.Text = tostring(TWEEN_SPEED)
+	end)
+	local dodgeBox = createLabeledRow(container, "DodgeSpeedRow", y + 283, "Dodge Tween", tostring(DODGE_SPEED), "370", function(raw, box)
+		local n = tonumber(raw); if n and n > 0 then DODGE_SPEED = n; saveConfig() end; box.Text = tostring(DODGE_SPEED)
+	end)
+	local baseYBox = createLabeledRow(container, "BaseYRow", y + 309, "Base Y", tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "", "vd: 1000", function(raw, box)
+		if raw == "" then customBaseY = nil; saveConfig(); box.Text = ""; return end
+		local n = tonumber(raw); if n then customBaseY = n; saveConfig() end
+		box.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
 	end)
 
-	local p0Btn = createButton(drawer, "DrawerPressR0Btn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 200), Color3.fromRGB(85, 50, 55), "", Enum.Font.GothamSemibold, 10)
-	bindToggleButton(p0Btn, "pressRZero", function() return autoPressRZeroEnabled end, "[✓] Tự ấn R (Nút 2): BẬT", "[ ] Tự ấn R (Nút 2): TẮT", Color3.fromRGB(45, 120, 95), Color3.fromRGB(85, 50, 55))
-	p0Btn.MouseButton1Click:Connect(function()
-		autoPressRZeroEnabled = not autoPressRZeroEnabled; saveConfig(); callUiRefresh("pressRZero")
+	local autoBaseYBtn = createButton(container, "AutoBaseYButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, y + 337), Color3.fromRGB(40, 43, 52), "", Enum.Font.GothamSemibold, 11)
+	bindToggleButton(autoBaseYBtn, "autoBaseY", function() return autoBaseYEnabled end, "[✓] Base Y (BẬT)", "[ ] Base Y (TẮT)", Color3.fromRGB(45, 130, 145), Color3.fromRGB(40, 43, 52))
+	autoBaseYBtn.MouseButton1Click:Connect(function() if not isUnloaded then setAutoBaseYState(not autoBaseYEnabled) end end)
+
+	local altFreezeBtn = createButton(container, "AltFreezeToggleBtn", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, y + 364), Color3.fromRGB(45, 120, 165), "", Enum.Font.GothamSemibold, 11)
+	bindToggleButton(altFreezeBtn, "altFreeze", function() return altFreezeEnabled end, "[✓] Freeze lên vị trí: BẬT", "[ ] Freeze lên vị trí: TẮT", Color3.fromRGB(45, 120, 165), Color3.fromRGB(85, 50, 55))
+	altFreezeBtn.MouseButton1Click:Connect(function() if not isUnloaded then setAltFreezeToggle(not altFreezeEnabled) end end)
+
+	local scanBtn = createButton(container, "ScanToggleButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, y + 391), Color3.fromRGB(45, 130, 145), "", Enum.Font.GothamSemibold, 11)
+	bindToggleButton(scanBtn, "scan", function() return scanObstacleEnabled end, "[✓] Quét vật cản: BẬT", "[ ] Quét vật cản: TẮT", Color3.fromRGB(45, 130, 145), Color3.fromRGB(95, 55, 55))
+	scanBtn.MouseButton1Click:Connect(function() if not isUnloaded then setScanObstacleState(not scanObstacleEnabled) end end)
+
+	registerUiRefresh("altInputs", function()
+		if isUnloaded then return end
+		if symbolBox and symbolBox.Parent then symbolBox.Text = tostring(altSymbol or "") end
+		if delayR97Box and delayR97Box.Parent then delayR97Box.Text = tostring(delayR97) end
+		if delayGo97Box and delayGo97Box.Parent then delayGo97Box.Text = tostring(delayGo97) end
+		if delayRZeroBox and delayRZeroBox.Parent then delayRZeroBox.Text = tostring(delayRZero) end
+		if delayGoZeroBox and delayGoZeroBox.Parent then delayGoZeroBox.Text = tostring(delayGoZero) end
+		if tweenBox and tweenBox.Parent then tweenBox.Text = tostring(TWEEN_SPEED) end
+		if dodgeBox and dodgeBox.Parent then dodgeBox.Text = tostring(DODGE_SPEED) end
+		if baseYBox and baseYBox.Parent then baseYBox.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "" end
+		callUiRefresh("altStatus")
 	end)
 
-	local frBtn = createButton(drawer, "DrawerFreezeBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 226), Color3.fromRGB(45, 120, 165), "", Enum.Font.GothamSemibold, 10)
-	bindToggleButton(frBtn, "altFreeze", function() return altFreezeEnabled end, "[✓] Freeze lên vị trí: BẬT", "[ ] Freeze lên vị trí: TẮT", Color3.fromRGB(45, 120, 165), Color3.fromRGB(85, 50, 55))
-	frBtn.MouseButton1Click:Connect(function()
-		altFreezeEnabled = not altFreezeEnabled; saveConfig(); callUiRefresh("altFreeze")
-	end)
+	return y + 422
+end
 
-	local cmdScroll = Instance.new("ScrollingFrame")
-	cmdScroll.Name, cmdScroll.Size, cmdScroll.Position = "CmdListScroll", UDim2.new(1, -16, 0, 204), UDim2.fromOffset(8, 254)
-	cmdScroll.BackgroundColor3, cmdScroll.BorderSizePixel, cmdScroll.ScrollBarThickness = Color3.fromRGB(20, 22, 28), 0, 4
-	cmdScroll.CanvasSize, cmdScroll.Parent = UDim2.fromOffset(0, 310), drawer
-	local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(0, 6); cc.Parent = cmdScroll
+local function buildOwnerAltMirrorPanel(parentGui)
+	local panel = Instance.new("Frame")
+	panel.Name, panel.Size = "OwnerAltMirrorPanel", UDim2.fromOffset(236, 464)
+	panel.Position = UDim2.new(0.5, 142, 0.04, 0)
+	panel.BackgroundColor3, panel.BorderSizePixel = Color3.fromRGB(28, 30, 36), 0
+	panel.Active, panel.Draggable, panel.Visible, panel.Parent = true, true, false, parentGui
+	local pc = Instance.new("UICorner"); pc.CornerRadius = UDim.new(0, 8); pc.Parent = panel
 
-	local cmdLbl = Instance.new("TextLabel")
-	cmdLbl.Size, cmdLbl.Position, cmdLbl.BackgroundTransparency = UDim2.new(1, -8, 1, -6), UDim2.fromOffset(4, 3), 1
-	cmdLbl.Text, cmdLbl.TextColor3 = ALL_COMMANDS_TEXT, Color3.fromRGB(205, 225, 245)
-	cmdLbl.Font, cmdLbl.TextSize, cmdLbl.TextWrapped = Enum.Font.Code, 9.5, true
-	cmdLbl.TextXAlignment, cmdLbl.TextYAlignment, cmdLbl.Parent = Enum.TextXAlignment.Left, Enum.TextYAlignment.Top, cmdScroll
+	local pTitle = Instance.new("TextLabel")
+	pTitle.Size, pTitle.Position, pTitle.BackgroundTransparency = UDim2.new(1, -40, 0, 22), UDim2.fromOffset(8, 6), 1
+	pTitle.Text, pTitle.TextColor3 = "panel alt", Color3.fromRGB(255, 190, 80)
+	pTitle.Font, pTitle.TextSize, pTitle.TextXAlignment, pTitle.Parent = Enum.Font.GothamBold, 13, Enum.TextXAlignment.Left, panel
 
-	return drawer
+	local closeBtn = createButton(panel, "CloseAltMirrorBtn", UDim2.fromOffset(24, 20), UDim2.new(1, -32, 0, 7), Color3.fromRGB(130, 40, 50), "X", Enum.Font.GothamBold, 11)
+	closeBtn.MouseButton1Click:Connect(function() panel.Visible = false end)
+
+	populateAltControls(panel, 32, false)
+	return panel
 end
 
 local function buildGui()
@@ -1361,7 +1642,7 @@ local function buildGui()
 
 	local frame = Instance.new("Frame")
 	frame.Name = "MainFrame"
-	frame.Size = UDim2.fromOffset(isOwner and 268 or 236, isOwner and 570 or 622)
+	frame.Size = UDim2.fromOffset(isOwner and 268 or 236, isOwner and 568 or 622)
 	frame.Position = UDim2.new(0.5, isOwner and -134 or -118, 0.04, 0)
 	frame.BackgroundColor3, frame.BorderSizePixel = Color3.fromRGB(28, 30, 36), 0
 	frame.Active, frame.Draggable, frame.Parent = true, true, screenGui
@@ -1373,41 +1654,39 @@ local function buildGui()
 	title.TextColor3 = isOwner and Color3.fromRGB(100, 210, 255) or Color3.fromRGB(255, 190, 80)
 	title.Font, title.TextSize, title.TextXAlignment, title.Parent = Enum.Font.GothamBold, 13, Enum.TextXAlignment.Left, frame
 
-	local actionBtn = createButton(frame, "ActionButton", UDim2.new(1, -16, 0, 32), UDim2.fromOffset(8, 30), Color3.fromRGB(50, 54, 65), "TẮT", Enum.Font.GothamBold, 13)
-	uiRefreshes.action = function()
-		if isUnloaded then return end
-		if isButtonMode then
-			actionBtn.Text, actionBtn.BackgroundColor3 = "LÊN VỊ TRÍ (BẤM)", Color3.fromRGB(0, 140, 210)
-		elseif isActive then
-			actionBtn.Text, actionBtn.BackgroundColor3 = "BẬT", Color3.fromRGB(45, 170, 95)
-		else
-			actionBtn.Text, actionBtn.BackgroundColor3 = "TẮT", Color3.fromRGB(170, 55, 55)
-		end
-	end
-	actionBtn.MouseButton1Click:Connect(function()
-		if isUnloaded then return end
-		stopKillFarm(true); respawnMovePending = false
-		if isButtonMode then goUpToPlatform()
-		else isActive = not isActive; callUiRefresh("action"); if isActive then goUpToPlatform() else goBackToOrigin() end end
-	end)
-
-	local checkBtn = createButton(frame, "ModeCheckButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 68), Color3.fromRGB(40, 43, 52), "[ ] Chế độ Nút bấm", Enum.Font.GothamSemibold, 11)
-	checkBtn.MouseButton1Click:Connect(function()
-		if isUnloaded then return end
-		isButtonMode = not isButtonMode
-		if isButtonMode then respawnMovePending = false end
-		checkBtn.Text = isButtonMode and "[✓] Chế độ Nút bấm" or "[ ] Chế độ Nút bấm"
-		checkBtn.BackgroundColor3 = isButtonMode and Color3.fromRGB(60, 95, 140) or Color3.fromRGB(40, 43, 52)
-		callUiRefresh("action")
-	end)
-
-	local scanBtn = nil
-
 	if isOwner then
-		local altDrawer = buildOwnerAltDrawer(screenGui, frame)
-		local openAltPanelBtn = createButton(frame, "OpenAltPanelButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 97), Color3.fromRGB(145, 100, 35), "MỞ ALT PANEL & LỆNH", Enum.Font.GothamBold, 10)
+		local actionBtn = createButton(frame, "ActionButton", UDim2.new(1, -16, 0, 32), UDim2.fromOffset(8, 30), Color3.fromRGB(50, 54, 65), "TẮT", Enum.Font.GothamBold, 13)
+		registerUiRefresh("action", function()
+			if isUnloaded or not actionBtn or not actionBtn.Parent then return end
+			if isButtonMode then
+				actionBtn.Text, actionBtn.BackgroundColor3 = "LÊN VỊ TRÍ (BẤM)", Color3.fromRGB(0, 140, 210)
+			elseif isActive then
+				actionBtn.Text, actionBtn.BackgroundColor3 = "BẬT", Color3.fromRGB(45, 170, 95)
+			else
+				actionBtn.Text, actionBtn.BackgroundColor3 = "TẮT", Color3.fromRGB(170, 55, 55)
+			end
+		end)
+		actionBtn.MouseButton1Click:Connect(function()
+			if isUnloaded then return end
+			stopKillFarm(true); respawnMovePending = false
+			if isButtonMode then goUpToPlatform()
+			else isActive = not isActive; callUiRefresh("action"); if isActive then goUpToPlatform() else goBackToOrigin() end end
+		end)
+
+		local checkBtn = createButton(frame, "ModeCheckButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 68), Color3.fromRGB(40, 43, 52), "[ ] Chế độ Nút bấm", Enum.Font.GothamSemibold, 11)
+		checkBtn.MouseButton1Click:Connect(function()
+			if isUnloaded then return end
+			isButtonMode = not isButtonMode
+			if isButtonMode then respawnMovePending = false end
+			checkBtn.Text = isButtonMode and "[✓] Chế độ Nút bấm" or "[ ] Chế độ Nút bấm"
+			checkBtn.BackgroundColor3 = isButtonMode and Color3.fromRGB(60, 95, 140) or Color3.fromRGB(40, 43, 52)
+			callUiRefresh("action")
+		end)
+
+		local altPanelMirror = buildOwnerAltMirrorPanel(screenGui)
+		local openAltPanelBtn = createButton(frame, "OpenAltPanelButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 97), Color3.fromRGB(145, 100, 35), "MỞ PANEL ALT", Enum.Font.GothamBold, 11)
 		openAltPanelBtn.MouseButton1Click:Connect(function()
-			if not isUnloaded then altDrawer.Visible = not altDrawer.Visible end
+			if not isUnloaded then altPanelMirror.Visible = not altPanelMirror.Visible end
 		end)
 
 		local setPlatBtn = createButton(frame, "SetPlatformButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 125), Color3.fromRGB(85, 65, 145), "LƯU VỊ TRÍ (LIST)", Enum.Font.GothamBold, 11)
@@ -1449,11 +1728,13 @@ local function buildGui()
 			box.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
 		end)
 
-		local ownerAutoBaseYBtn = createButton(frame, "OwnerAutoBaseYButton", UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 276), Color3.fromRGB(40, 43, 52), "[ ] Base Y (TẮT)", Enum.Font.GothamSemibold, 11)
+		local ownerAutoBaseYBtn = createButton(frame, "OwnerAutoBaseYButton", UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, 276), Color3.fromRGB(40, 43, 52), "", Enum.Font.GothamSemibold, 11)
 		bindToggleButton(ownerAutoBaseYBtn, "autoBaseY", function() return autoBaseYEnabled end, "[✓] Base Y (BẬT)", "[ ] Base Y (TẮT)", Color3.fromRGB(45, 130, 145), Color3.fromRGB(40, 43, 52))
 		ownerAutoBaseYBtn.MouseButton1Click:Connect(function() if not isUnloaded then setAutoBaseYState(not autoBaseYEnabled) end end)
 
-		scanBtn = createButton(frame, "ScanToggleButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 305), Color3.fromRGB(45, 130, 145), "[✓] Quét vật cản: BẬT", Enum.Font.GothamSemibold, 11)
+		local scanBtn = createButton(frame, "ScanToggleButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 305), Color3.fromRGB(45, 130, 145), "", Enum.Font.GothamSemibold, 11)
+		bindToggleButton(scanBtn, "scan", function() return scanObstacleEnabled end, "[✓] Quét vật cản: BẬT", "[ ] Quét vật cản: TẮT", Color3.fromRGB(45, 130, 145), Color3.fromRGB(95, 55, 55))
+		scanBtn.MouseButton1Click:Connect(function() if not isUnloaded then setScanObstacleState(not scanObstacleEnabled) end end)
 
 		local listLbl = Instance.new("TextLabel")
 		listLbl.Size, listLbl.Position, listLbl.BackgroundTransparency = UDim2.new(1, -16, 0, 15), UDim2.fromOffset(8, 332), 1
@@ -1466,7 +1747,7 @@ local function buildGui()
 		listScroll.CanvasSize, listScroll.Parent = UDim2.fromOffset(0, 0), frame
 		local sc = Instance.new("UICorner"); sc.CornerRadius = UDim.new(0, 6); sc.Parent = listScroll
 
-		uiRefreshes.ownerList = function()
+		registerUiRefresh("ownerList", function()
 			if isUnloaded or not listScroll or not listScroll.Parent then return end
 			for _, ch in ipairs(listScroll:GetChildren()) do if ch:IsA("TextButton") then ch:Destroy() end end
 			local h, gap = 24, 3
@@ -1486,7 +1767,7 @@ local function buildGui()
 				end)
 			end
 			listScroll.CanvasSize = UDim2.fromOffset(0, 6 + #savedPositionList * (h + gap))
-		end
+		end)
 		callUiRefresh("ownerList")
 
 		local symbolCallBox = createLabeledRow(frame, "CallSymbolRow", 420, "Ký hiệu gọi", callSymbolInput, "nhập ký hiệu...", function(raw, box)
@@ -1496,7 +1777,7 @@ local function buildGui()
 		local callBtn = createButton(frame, "CallPointButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 449), Color3.fromRGB(35, 145, 110), "GỌI VỊ TRÍ + KÝ HIỆU", Enum.Font.GothamBold, 11)
 		callBtn.MouseButton1Click:Connect(function()
 			if isUnloaded then return end
-			local rawSym = ((symbolCallBox and symbolCallBox.Text or callSymbolInput):match("^%s*(.-)%s*$") or "")
+			local rawSym = trimStr(symbolCallBox and symbolCallBox.Text or callSymbolInput)
 			callSymbolInput = rawSym
 			local chosen = selectedListIndex and savedPositionList[selectedListIndex]
 			if not chosen then return end
@@ -1507,97 +1788,11 @@ local function buildGui()
 		local deleteBtn = createButton(frame, "DeletePointButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 479), Color3.fromRGB(145, 45, 55), "XÓA VỊ TRÍ ĐANG CHỌN", Enum.Font.GothamBold, 11)
 		deleteBtn.MouseButton1Click:Connect(function() if not isUnloaded then deleteSelectedPoint() end end)
 	else
-		local symbolBox = createLabeledRow(frame, "AltSymbolRow", 98, "Ký hiệu", altSymbol, "nhập ký hiệu...", function(raw, box)
-			altSymbol = raw:gsub(":", ""); box.Text = altSymbol; saveConfig(); callUiRefresh("altStatus")
-		end)
-
-		local statusLbl = Instance.new("TextLabel")
-		statusLbl.Name, statusLbl.Size, statusLbl.Position = "AltMatchedStatus", UDim2.new(1, -16, 0, 17), UDim2.fromOffset(8, 125)
-		statusLbl.BackgroundColor3, statusLbl.Text = Color3.fromRGB(36, 40, 50), "Chưa nhận vị trí khớp"
-		statusLbl.TextColor3, statusLbl.Font, statusLbl.TextSize, statusLbl.Parent = Color3.fromRGB(185, 190, 205), Enum.Font.GothamBold, 10, frame
-		local stc = Instance.new("UICorner"); stc.CornerRadius = UDim.new(0, 5); stc.Parent = statusLbl
-
-		uiRefreshes.altStatus = function()
-			if isUnloaded or not statusLbl or not statusLbl.Parent then return end
-			if customSetPoint and matchedCallSymbol ~= "" then
-				statusLbl.Text = string.format("Khớp [%s]: (%d, %d, %d)", matchedCallSymbol, math.round(customSetPoint.X), math.round(customSetPoint.Y), math.round(customSetPoint.Z))
-				statusLbl.TextColor3 = Color3.fromRGB(130, 240, 175)
-			else
-				statusLbl.Text, statusLbl.TextColor3 = "Chưa nhận vị trí khớp", Color3.fromRGB(185, 190, 205)
-			end
-		end
-
-		local reset97Btn = createButton(frame, "AutoReset97Button", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 145), Color3.fromRGB(40, 43, 52), "[ ] Nút 1: HP<=97 -> Reset", Enum.Font.GothamSemibold, 10)
-		bindToggleButton(reset97Btn, "reset97", function() return isAutoReset97 end, "[✓] Nút 1: HP<=97 -> Reset", "[ ] Nút 1: HP<=97 -> Reset", Color3.fromRGB(145, 85, 40), Color3.fromRGB(40, 43, 52))
-		reset97Btn.MouseButton1Click:Connect(function() if not isUnloaded then setLowResetEnabled(not isAutoReset97) end end)
-
-		local pressR97Btn = createButton(frame, "PressR97ToggleBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 171), Color3.fromRGB(85, 50, 55), "[ ] Tự ấn R (Nút 1): TẮT", Enum.Font.GothamSemibold, 10)
-		bindToggleButton(pressR97Btn, "pressR97", function() return autoPressR97Enabled end, "[✓] Tự ấn R (Nút 1): BẬT", "[ ] Tự ấn R (Nút 1): TẮT", Color3.fromRGB(45, 120, 95), Color3.fromRGB(85, 50, 55))
-		pressR97Btn.MouseButton1Click:Connect(function() if not isUnloaded then setPressR97Toggle(not autoPressR97Enabled) end end)
-
-		local delayR97Box = createLabeledRow(frame, "DelayR97Row", 195, "Delay R 1 (s)", tostring(delayR97), "6", function(raw, box)
-			local n = tonumber(raw); if n and n >= 0 then delayR97 = n; saveConfig() end; box.Text = tostring(delayR97)
-		end)
-		local delayGo97Box = createLabeledRow(frame, "DelayGo97Row", 221, "Delay Bay 1 (s)", tostring(delayGo97), "1.5", function(raw, box)
-			local n = tonumber(raw); if n and n >= 0 then delayGo97 = n; saveConfig() end; box.Text = tostring(delayGo97)
-		end)
-
-		local zeroHpRBtn = createButton(frame, "ZeroHpPressRButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 249), Color3.fromRGB(40, 43, 52), "[ ] Nút 2: HP=0 -> Bay", Enum.Font.GothamSemibold, 10)
-		bindToggleButton(zeroHpRBtn, "zeroR", function() return isAutoPressROnZeroHp end, "[✓] Nút 2: HP=0 -> Bay", "[ ] Nút 2: HP=0 -> Bay", Color3.fromRGB(130, 95, 35), Color3.fromRGB(40, 43, 52))
-		zeroHpRBtn.MouseButton1Click:Connect(function() if not isUnloaded then setZeroHpPressREnabled(not isAutoPressROnZeroHp) end end)
-
-		local pressRZeroBtn = createButton(frame, "PressRZeroToggleBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 275), Color3.fromRGB(85, 50, 55), "[ ] Tự ấn R (Nút 2): TẮT", Enum.Font.GothamSemibold, 10)
-		bindToggleButton(pressRZeroBtn, "pressRZero", function() return autoPressRZeroEnabled end, "[✓] Tự ấn R (Nút 2): BẬT", "[ ] Tự ấn R (Nút 2): TẮT", Color3.fromRGB(45, 120, 95), Color3.fromRGB(85, 50, 55))
-		pressRZeroBtn.MouseButton1Click:Connect(function() if not isUnloaded then setPressRZeroToggle(not autoPressRZeroEnabled) end end)
-
-		local delayRZeroBox = createLabeledRow(frame, "DelayRZeroRow", 299, "Delay R 2 (s)", tostring(delayRZero), "6", function(raw, box)
-			local n = tonumber(raw); if n and n >= 0 then delayRZero = n; saveConfig() end; box.Text = tostring(delayRZero)
-		end)
-		local delayGoZeroBox = createLabeledRow(frame, "DelayGoZeroRow", 325, "Delay Bay 2 (s)", tostring(delayGoZero), "1.5", function(raw, box)
-			local n = tonumber(raw); if n and n >= 0 then delayGoZero = n; saveConfig() end; box.Text = tostring(delayGoZero)
-		end)
-
-		local tweenBox = createLabeledRow(frame, "TweenSpeedRow", 355, "Tween Speed", tostring(TWEEN_SPEED), "200", function(raw, box)
-			local n = tonumber(raw); if n and n > 0 then TWEEN_SPEED = n; saveConfig() end; box.Text = tostring(TWEEN_SPEED)
-		end)
-		local dodgeBox = createLabeledRow(frame, "DodgeSpeedRow", 381, "Dodge Tween", tostring(DODGE_SPEED), "370", function(raw, box)
-			local n = tonumber(raw); if n and n > 0 then DODGE_SPEED = n; saveConfig() end; box.Text = tostring(DODGE_SPEED)
-		end)
-		local baseYBox = createLabeledRow(frame, "BaseYRow", 407, "Base Y", tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "", "vd: 1000", function(raw, box)
-			if raw == "" then customBaseY = nil; saveConfig(); box.Text = ""; return end
-			local n = tonumber(raw); if n then customBaseY = n; saveConfig() end
-			box.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
-		end)
-
-		local autoBaseYBtn = createButton(frame, "AutoBaseYButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 435), Color3.fromRGB(40, 43, 52), "[ ] Base Y", Enum.Font.GothamSemibold, 11)
-		bindToggleButton(autoBaseYBtn, "autoBaseY", function() return autoBaseYEnabled end, "[✓] Base Y (BẬT)", "[ ] Base Y (TẮT)", Color3.fromRGB(45, 130, 145), Color3.fromRGB(40, 43, 52))
-		autoBaseYBtn.MouseButton1Click:Connect(function() if not isUnloaded then setAutoBaseYState(not autoBaseYEnabled) end end)
-
-		local altFreezeBtn = createButton(frame, "AltFreezeToggleBtn", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 462), Color3.fromRGB(45, 120, 165), "[✓] Freeze lên vị trí: BẬT", Enum.Font.GothamSemibold, 11)
-		bindToggleButton(altFreezeBtn, "altFreeze", function() return altFreezeEnabled end, "[✓] Freeze lên vị trí: BẬT", "[ ] Freeze lên vị trí: TẮT", Color3.fromRGB(45, 120, 165), Color3.fromRGB(85, 50, 55))
-		altFreezeBtn.MouseButton1Click:Connect(function() if not isUnloaded then setAltFreezeToggle(not altFreezeEnabled) end end)
-
-		uiRefreshes.altInputs = function()
-			if isUnloaded then return end
-			if symbolBox and symbolBox.Parent then symbolBox.Text = tostring(altSymbol or "") end
-			if delayR97Box and delayR97Box.Parent then delayR97Box.Text = tostring(delayR97) end
-			if delayGo97Box and delayGo97Box.Parent then delayGo97Box.Text = tostring(delayGo97) end
-			if delayRZeroBox and delayRZeroBox.Parent then delayRZeroBox.Text = tostring(delayRZero) end
-			if delayGoZeroBox and delayGoZeroBox.Parent then delayGoZeroBox.Text = tostring(delayGoZero) end
-			if tweenBox and tweenBox.Parent then tweenBox.Text = tostring(TWEEN_SPEED) end
-			if dodgeBox and dodgeBox.Parent then dodgeBox.Text = tostring(DODGE_SPEED) end
-			if baseYBox and baseYBox.Parent then baseYBox.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "" end
-			for _, k in ipairs({ "autoBaseY", "altFreeze", "pressR97", "pressRZero", "scan", "zeroR", "altStatus" }) do callUiRefresh(k) end
-		end
-
-		scanBtn = createButton(frame, "ScanToggleButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 489), Color3.fromRGB(45, 130, 145), "[✓] Quét vật cản: BẬT", Enum.Font.GothamSemibold, 11)
+		populateAltControls(frame, 30, true)
 		callUiRefresh("altStatus")
 	end
 
-	bindToggleButton(scanBtn, "scan", function() return scanObstacleEnabled end, "[✓] Quét vật cản: BẬT", "[ ] Quét vật cản: TẮT", Color3.fromRGB(45, 130, 145), Color3.fromRGB(95, 55, 55))
-	scanBtn.MouseButton1Click:Connect(function() if not isUnloaded then setScanObstacleState(not scanObstacleEnabled) end end)
-
-	local bottomY = isOwner and 514 or 570
+	local bottomY = isOwner and 512 or 570
 	local updateBtn = createButton(frame, "UpdateButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, bottomY), Color3.fromRGB(35, 115, 165), "UPDATE", Enum.Font.GothamBold, 11)
 	updateBtn.TextColor3 = Color3.fromRGB(230, 245, 255)
 	updateBtn.MouseButton1Click:Connect(function() triggerAutoUpdate(updateBtn) end)

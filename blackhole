@@ -115,8 +115,6 @@ local function normStr(s)
 	return string.lower(trimStr(s))
 end
 
--- Ưu tiên Alt được bật nút "Đặt làm Leader";
--- nếu không có Alt nào bật nút này thì mới fallback về Alt có UserId nhỏ nhất.
 local function isAltReplyLeader()
 	if role ~= "alt" then return false end
 	if altIsLeaderButtonEnabled then
@@ -886,6 +884,7 @@ local function pressKeyR()
 	end)
 end
 
+-- Sau khi reset/hồi sinh: chờ delay tương ứng rồi tự bay lên platform đã gọi
 local function waitForRespawnAndGoUp(myFlowToken, goDelay, mode)
 	local waitGo = math.max(tonumber(goDelay) or 0, 0)
 	if waitGo > 0 then task.wait(waitGo) end
@@ -904,7 +903,6 @@ local function waitForRespawnAndGoUp(myFlowToken, goDelay, mode)
 	goUpToPlatform()
 end
 
--- Ép reset ngay lập tức & lặp nhanh trong ~1.5s nếu nhân vật chưa chết hẳn do văng/lag/game chặn
 local function forceResetCharacter(char)
 	respawnMovePending = false
 	cancelActiveMove()
@@ -975,7 +973,6 @@ local function triggerLowHpResetOnly(char)
 	local my97Token = low97FlowToken
 	pendingLowResetDelayForZeroHp = true
 
-	-- Kích hoạt reset ngay lập tức trên luồng hiện tại trước khi spawn flow delay/respawn
 	forceResetCharacter(char or LocalPlayer.Character)
 
 	task.spawn(function()
@@ -1387,7 +1384,7 @@ local function hookCharacter(char)
 		hum.Died:Connect(function()
 			if isUnloaded then return end
 			stopKillFarm(false); cancelActiveMove(); stopFreeze()
-			if role == "alt" and not isAutoPressROnZeroHp and not isAutoReset97 and not isButtonMode and isActive and savedOriginCFrame then
+			if role == "alt" and not isButtonMode and isActive and customSetPoint then
 				respawnMovePending = true
 			end
 		end)
@@ -1399,18 +1396,17 @@ if LocalPlayer.Character then hookCharacter(LocalPlayer.Character) end
 trackConn(LocalPlayer.CharacterAdded:Connect(function(newChar)
 	if isUnloaded then return end
 	hookCharacter(newChar)
-	if role == "alt" and not isAutoPressROnZeroHp and not isAutoReset97 and not isButtonMode and isActive and respawnMovePending and savedOriginCFrame then
+	if role == "alt" and not isButtonMode and isActive and respawnMovePending and customSetPoint then
 		respawnMovePending = false
 		local hrp, hum = newChar:WaitForChild("HumanoidRootPart", 10), newChar:WaitForChild("Humanoid", 10)
 		if not isUnloaded and hrp and hum then
 			local elapsed = 0
 			while not isUnloaded and hum:GetState() == Enum.HumanoidStateType.Dead and elapsed < 3 do elapsed += task.wait(0.05) end
 			if isUnloaded then return end
-			task.wait(0.25)
+			local extraDelay = isAutoReset97 and math.max(tonumber(delayGo97) or 0, 0) or (isAutoPressROnZeroHp and math.max(tonumber(delayGoZero) or 0, 0) or 0.25)
+			task.wait(extraDelay)
 			if isUnloaded then return end
-			moveViaSkyToTarget(savedOriginCFrame.Position, function(finalChar)
-				zeroCharacterVelocity(finalChar); savedOriginCFrame = nil
-			end)
+			goUpToPlatform()
 		end
 	end
 end))

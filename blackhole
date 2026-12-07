@@ -1,7 +1,7 @@
 -- ==========================================
 -- CẤU HÌNH CHỦ NHÂN, VỊ TRÍ & UPDATE
 -- ==========================================
-local OwnerName = "tinhtrungcovij"
+local OwnerName = "baconmaster_kk"
 local SCRIPT_RAW_URL = "https://raw.githubusercontent.com/namn82099-spec/blackholescript/refs/heads/main/blackhole"
 local SETTINGS_FILE = "SkyPlatform_SpeedConfig.json"
 local OWNER_PLAT_FILE = "SkyPlatform_SavedPoints.json"

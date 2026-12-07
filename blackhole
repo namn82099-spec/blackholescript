@@ -2,16 +2,13 @@
 -- SKY PLATFORM + MAP BREAK (STANDALONE)
 -- ==========================================
 local DEFAULT_OWNER_NAME = "baconmaster_kk"
+local SCRIPT_RAW_URL = "https://raw.githubusercontent.com/namn82099-spec/blackholescript/refs/heads/main/blackhole"
 local SETTINGS_FILE = "SkyPlatform_SpeedConfig.json"
 local OWNER_PLAT_FILE = "SkyPlatform_SavedPoints.json"
 local OWNER_SETTINGS_FILE = "SkyPlatform_OwnerConfig.json"
 local MAPBREAK_CONFIG_FILE = "MapBreakTool_Config.json"
 local CALL_PREFIX = "__SP_CALL__:"
 local FIXED_FALLBACK_POS = Vector3.new(0, 1000, 0)
-local ANTI_AFK_INTERVAL_SEC = 600 -- 10 phút
-
-local DEFAULT_MAIN_GUI_POS = { x = 18, y = 120 }
-local DEFAULT_MB_GUI_POS = { x = 254, y = 120 }
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -30,74 +27,29 @@ local function normStr(s)
 	return string.lower(trimStr(s))
 end
 
-local function unwrapBraces(s)
-	local t = trimStr(s)
-	local inner = t:match("^%{(.-)%}$")
-	return inner and trimStr(inner) or t
-end
-
 local function canWriteFile() return typeof(writefile) == "function" end
 local function canReadFile() return typeof(readfile) == "function" and typeof(isfile) == "function" end
 
-local function sanitizePosTable(t, fallback)
-	local fbX = tonumber(fallback and fallback.x) or 18
-	local fbY = tonumber(fallback and fallback.y) or 120
-	if typeof(t) ~= "table" then
-		return { x = fbX, y = fbY }
-	end
-	local x = tonumber(t.x)
-	local y = tonumber(t.y)
-	if not x or not y or x ~= x or y ~= y then
-		return { x = fbX, y = fbY }
-	end
-	return { x = math.round(x), y = math.round(y) }
-end
-
-local memorySpeedConfig = {
-	ownerName = DEFAULT_OWNER_NAME,
-	tweenSpeed = 200, dodgeSpeed = 370,
-	autoBaseY = false, baseY = nil, scanObstacle = true, altSymbol = "",
-	altIsLeaderButtonEnabled = false,
-	delayR97 = 6, delayGo97 = 1.5, delayRZero = 6, delayGoZero = 1.5,
-	autoPressR97Enabled = false, autoPressRZeroEnabled = false,
-	altFreezeEnabled = true, antiAfkEnabled = false, whitelist = {},
-	mainGuiPos = sanitizePosTable(DEFAULT_MAIN_GUI_POS, DEFAULT_MAIN_GUI_POS),
-	mbGuiPos = sanitizePosTable(DEFAULT_MB_GUI_POS, DEFAULT_MB_GUI_POS),
-}
-
-local function getAccountConfigFile()
-	local uid = LocalPlayer and tonumber(LocalPlayer.UserId) or 0
-	return "SkyPlatform_Acc_" .. tostring(uid) .. ".json"
-end
-
-local function readJsonFileSafe(fname)
-	if not canReadFile() or not fname or fname == "" then return nil end
-	local okE, exists = pcall(isfile, fname)
-	if not okE or not exists then return nil end
-	local okR, raw = pcall(readfile, fname)
-	if not okR or typeof(raw) ~= "string" or #raw == 0 then return nil end
-	local okD, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
-	if okD and typeof(decoded) == "table" then
-		return decoded
-	end
-	return nil
-end
-
-local OwnerName = DEFAULT_OWNER_NAME
-
-local function isLocalPlayerOwner()
-	local target = normStr(OwnerName)
-	if target == "" then return false end
-	if LocalPlayer then
-		if normStr(LocalPlayer.Name) == target then return true end
-		if LocalPlayer.DisplayName and LocalPlayer.DisplayName ~= "" and normStr(LocalPlayer.DisplayName) == target then
-			return true
+-- Đọc trước OwnerName nếu đã lưu ở file cấu hình
+local function readSavedOwnerName()
+	if not canReadFile() then return DEFAULT_OWNER_NAME end
+	for _, fname in ipairs({ OWNER_SETTINGS_FILE, SETTINGS_FILE }) do
+		local okE, exists = pcall(isfile, fname)
+		if okE and exists then
+			local okR, raw = pcall(readfile, fname)
+			if okR and typeof(raw) == "string" and #raw > 0 then
+				local okD, d = pcall(HttpService.JSONDecode, HttpService, raw)
+				if okD and typeof(d) == "table" and typeof(d.ownerName) == "string" and trimStr(d.ownerName) ~= "" then
+					return trimStr(d.ownerName)
+				end
+			end
 		end
 	end
-	return false
+	return DEFAULT_OWNER_NAME
 end
 
-local isOwner = isLocalPlayerOwner()
+local OwnerName = readSavedOwnerName()
+local isOwner = (normStr(LocalPlayer.Name) == normStr(OwnerName))
 local role = isOwner and "owner" or "alt"
 
 local TWEEN_SPEED, DODGE_SPEED = 200, 370
@@ -108,9 +60,6 @@ local delayRZero, delayGoZero = DEFAULT_DELAY_R_ZERO, DEFAULT_DELAY_GO_ZERO
 local autoPressR97Enabled, autoPressRZeroEnabled = false, false
 local altFreezeEnabled = true
 local altIsLeaderButtonEnabled = false
-local isAntiAfkEnabled = false
-local mainGuiPos = sanitizePosTable(DEFAULT_MAIN_GUI_POS, DEFAULT_MAIN_GUI_POS)
-local mbGuiPos = sanitizePosTable(DEFAULT_MB_GUI_POS, DEFAULT_MB_GUI_POS)
 
 local LOW_HP_THRESHOLD = 99
 local LOW_HP_POLL_INTERVAL = 0.25
@@ -119,7 +68,7 @@ local STEP_STUDS, DODGE_HORIZONTAL_STUDS, OVERHEAD_SCAN_STUDS = 22, 220, 110
 local GROUND_SAFE_LIFT_STUDS, MAX_DODGE_RETRIES = 25, 3
 local SCAN_INTERVAL, CLIMB_EXTRA_STUDS, M1_SPAM_INTERVAL = 1 / 200, 100, 0.08
 
-local isUnloaded, isActive, isButtonMode = false, false, false
+local isUnloaded, isUpdating, isActive, isButtonMode = false, false, false, false
 local isAutoReset97, isAutoPressROnZeroHp, isKillFarm = false, false, false
 local autoBaseYEnabled, customBaseY, scanObstacleEnabled = false, nil, true
 local activeTween, activeMoveSequence = nil, false
@@ -127,8 +76,7 @@ local freezeRenderConn, freezeHeartConn, frozenCFrame = nil, nil, nil
 local hpWatchConn, hp97PollThread, zeroHpWatchConn, zeroHpDiedConn = nil, nil, nil, nil
 local killFarmThread, respawnMovePending = nil, false
 local manualResetBusy, lowResetBusy, zeroHpPressBusy, pendingLowResetDelayForZeroHp = false, false, false, false
-local moveToken, low97FlowToken, zeroHpFlowToken, antiAfkToken = 0, 0, 0, 0
-local antiAfkThread = nil
+local moveToken, low97FlowToken, zeroHpFlowToken = 0, 0, 0
 local cachedRayParams, cachedRayChar = nil, nil
 
 local connections = {}
@@ -141,8 +89,7 @@ local altSymbol, customSetPoint, matchedCallSymbol, matchedCallIndex = "", nil, 
 local savedPositionList, selectedListIndex, callSymbolInput, savedOriginCFrame = {}, nil, "", nil
 local commandWhitelist = {}
 local uiRefreshLists = {}
-local activeGui, mapBreakGui, mainFrameRef, mbFrameRef = nil, nil, nil, nil
-local attachHp97Watcher, attachZeroHpRWatcher, rebuildAllGuis = nil, nil, nil
+local activeGui, mapBreakGui, triggerAutoUpdate, attachHp97Watcher, attachZeroHpRWatcher, rebuildAllGuis = nil, nil, nil, nil, nil, nil
 
 local function registerUiRefresh(key, fn)
 	if not uiRefreshLists[key] then uiRefreshLists[key] = {} end
@@ -163,12 +110,7 @@ local function isFlowValid(mode, token)
 end
 
 local function isOwnerPlayer(plr)
-	if not plr then return false end
-	local target = normStr(OwnerName)
-	if target == "" then return false end
-	if normStr(plr.Name) == target then return true end
-	if plr.DisplayName and plr.DisplayName ~= "" and normStr(plr.DisplayName) == target then return true end
-	return false
+	return plr ~= nil and normStr(plr.Name) == normStr(OwnerName)
 end
 
 -- ==========================================
@@ -265,25 +207,8 @@ local function resolvePlayerByShortName(query)
 end
 
 -- ==========================================
--- LƯU & ĐỌC DỮ LIỆU SKY PLATFORM + VỊ TRÍ GUI
+-- LƯU & ĐỌC DỮ LIỆU SKY PLATFORM
 -- ==========================================
-local function captureCurrentGuiPositions()
-	local cam = workspace.CurrentCamera
-	local vp = cam and cam.ViewportSize or Vector2.new(0, 0)
-	if mainFrameRef and mainFrameRef.Parent then
-		mainGuiPos = {
-			x = math.round(mainFrameRef.Position.X.Offset + mainFrameRef.Position.X.Scale * vp.X),
-			y = math.round(mainFrameRef.Position.Y.Offset + mainFrameRef.Position.Y.Scale * vp.Y),
-		}
-	end
-	if mbFrameRef and mbFrameRef.Parent then
-		mbGuiPos = {
-			x = math.round(mbFrameRef.Position.X.Offset + mbFrameRef.Position.X.Scale * vp.X),
-			y = math.round(mbFrameRef.Position.Y.Offset + mbFrameRef.Position.Y.Scale * vp.Y),
-		}
-	end
-end
-
 local function reindexSavedPoints()
 	for i, item in ipairs(savedPositionList) do item.label = "Pos #" .. i end
 	if #savedPositionList == 0 then
@@ -327,9 +252,25 @@ end
 
 loadOwnerPointsFromFile()
 
+local memorySpeedConfig = {
+	ownerName = OwnerName,
+	tweenSpeed = TWEEN_SPEED, dodgeSpeed = DODGE_SPEED,
+	autoBaseY = false, baseY = nil, scanObstacle = true, altSymbol = "",
+	altIsLeaderButtonEnabled = altIsLeaderButtonEnabled,
+	delayR97 = delayR97, delayGo97 = delayGo97, delayRZero = delayRZero, delayGoZero = delayGoZero,
+	autoPressR97Enabled = autoPressR97Enabled, autoPressRZeroEnabled = autoPressRZeroEnabled,
+	altFreezeEnabled = altFreezeEnabled, whitelist = {},
+}
+
+local function getConfigFilePath()
+	return isOwner and OWNER_SETTINGS_FILE or SETTINGS_FILE
+end
+
 local function syncConfigVars(fromMemory)
 	if fromMemory then
-		OwnerName = DEFAULT_OWNER_NAME
+		if typeof(memorySpeedConfig.ownerName) == "string" and trimStr(memorySpeedConfig.ownerName) ~= "" then
+			OwnerName = trimStr(memorySpeedConfig.ownerName)
+		end
 		TWEEN_SPEED = memorySpeedConfig.tweenSpeed
 		DODGE_SPEED = memorySpeedConfig.dodgeSpeed
 		autoBaseYEnabled = memorySpeedConfig.autoBaseY
@@ -341,12 +282,8 @@ local function syncConfigVars(fromMemory)
 		delayRZero, delayGoZero = memorySpeedConfig.delayRZero, memorySpeedConfig.delayGoZero
 		autoPressR97Enabled, autoPressRZeroEnabled = memorySpeedConfig.autoPressR97Enabled, memorySpeedConfig.autoPressRZeroEnabled
 		altFreezeEnabled = memorySpeedConfig.altFreezeEnabled
-		isAntiAfkEnabled = memorySpeedConfig.antiAfkEnabled == true
 		commandWhitelist = table.clone(memorySpeedConfig.whitelist or {})
-		mainGuiPos = sanitizePosTable(memorySpeedConfig.mainGuiPos, DEFAULT_MAIN_GUI_POS)
-		mbGuiPos = sanitizePosTable(memorySpeedConfig.mbGuiPos, DEFAULT_MB_GUI_POS)
 	else
-		captureCurrentGuiPositions()
 		memorySpeedConfig.ownerName = OwnerName
 		memorySpeedConfig.tweenSpeed, memorySpeedConfig.dodgeSpeed = TWEEN_SPEED, DODGE_SPEED
 		memorySpeedConfig.autoBaseY, memorySpeedConfig.baseY = autoBaseYEnabled, customBaseY
@@ -357,62 +294,49 @@ local function syncConfigVars(fromMemory)
 		memorySpeedConfig.delayRZero, memorySpeedConfig.delayGoZero = delayRZero, delayGoZero
 		memorySpeedConfig.autoPressR97Enabled, memorySpeedConfig.autoPressRZeroEnabled = autoPressR97Enabled, autoPressRZeroEnabled
 		memorySpeedConfig.altFreezeEnabled = altFreezeEnabled
-		memorySpeedConfig.antiAfkEnabled = isAntiAfkEnabled
 		memorySpeedConfig.whitelist = table.clone(commandWhitelist)
-		memorySpeedConfig.mainGuiPos = sanitizePosTable(mainGuiPos, DEFAULT_MAIN_GUI_POS)
-		memorySpeedConfig.mbGuiPos = sanitizePosTable(mbGuiPos, DEFAULT_MB_GUI_POS)
-	end
-end
-
-local function applyDecodedConfigTable(d)
-	if typeof(d) ~= "table" then return end
-	if tonumber(d.tweenSpeed) and tonumber(d.tweenSpeed) > 0 then TWEEN_SPEED = tonumber(d.tweenSpeed) end
-	if tonumber(d.dodgeSpeed) and tonumber(d.dodgeSpeed) > 0 then DODGE_SPEED = tonumber(d.dodgeSpeed) end
-	if typeof(d.autoBaseY) == "boolean" then autoBaseYEnabled = d.autoBaseY end
-	if tonumber(d.baseY) then customBaseY = tonumber(d.baseY) end
-	if typeof(d.scanObstacle) == "boolean" then scanObstacleEnabled = d.scanObstacle end
-	if typeof(d.altSymbol) == "string" then altSymbol = d.altSymbol end
-	if typeof(d.altIsLeaderButtonEnabled) == "boolean" then altIsLeaderButtonEnabled = d.altIsLeaderButtonEnabled end
-	if tonumber(d.delayR97) and tonumber(d.delayR97) >= 0 then delayR97 = tonumber(d.delayR97) end
-	if tonumber(d.delayGo97) and tonumber(d.delayGo97) >= 0 then delayGo97 = tonumber(d.delayGo97) end
-	if tonumber(d.delayRZero) and tonumber(d.delayRZero) >= 0 then delayRZero = tonumber(d.delayRZero) end
-	if tonumber(d.delayGoZero) and tonumber(d.delayGoZero) >= 0 then delayGoZero = tonumber(d.delayGoZero) end
-	if typeof(d.autoPressR97Enabled) == "boolean" then autoPressR97Enabled = d.autoPressR97Enabled end
-	if typeof(d.autoPressRZeroEnabled) == "boolean" then autoPressRZeroEnabled = d.autoPressRZeroEnabled end
-	if typeof(d.altFreezeEnabled) == "boolean" then altFreezeEnabled = d.altFreezeEnabled end
-	if typeof(d.antiAfkEnabled) == "boolean" then isAntiAfkEnabled = d.antiAfkEnabled end
-	if typeof(d.mainGuiPos) == "table" then
-		mainGuiPos = sanitizePosTable(d.mainGuiPos, DEFAULT_MAIN_GUI_POS)
-	end
-	if typeof(d.mbGuiPos) == "table" then
-		mbGuiPos = sanitizePosTable(d.mbGuiPos, DEFAULT_MB_GUI_POS)
-	end
-	if typeof(d.whitelist) == "table" then
-		commandWhitelist = {}
-		for _, v in ipairs(d.whitelist) do
-			if typeof(v) == "string" and trimStr(v) ~= "" then
-				addToWhitelistExact(v)
-			end
-		end
 	end
 end
 
 local function loadSavedConfig()
-	OwnerName = DEFAULT_OWNER_NAME
 	syncConfigVars(true)
-	local accData = readJsonFileSafe(getAccountConfigFile())
-	if accData then
-		applyDecodedConfigTable(accData)
-	else
-		local fallbackData = readJsonFileSafe(OWNER_SETTINGS_FILE) or readJsonFileSafe(SETTINGS_FILE)
-		if fallbackData then
-			applyDecodedConfigTable(fallbackData)
+	local cfgFile = getConfigFilePath()
+	if canReadFile() then
+		local okE, exists = pcall(isfile, cfgFile)
+		if okE and exists then
+			local okR, raw = pcall(readfile, cfgFile)
+			if okR and typeof(raw) == "string" and #raw > 0 then
+				local okD, d = pcall(HttpService.JSONDecode, HttpService, raw)
+				if okD and typeof(d) == "table" then
+					if typeof(d.ownerName) == "string" and trimStr(d.ownerName) ~= "" then
+						OwnerName = trimStr(d.ownerName)
+					end
+					if tonumber(d.tweenSpeed) and tonumber(d.tweenSpeed) > 0 then TWEEN_SPEED = tonumber(d.tweenSpeed) end
+					if tonumber(d.dodgeSpeed) and tonumber(d.dodgeSpeed) > 0 then DODGE_SPEED = tonumber(d.dodgeSpeed) end
+					if typeof(d.autoBaseY) == "boolean" then autoBaseYEnabled = d.autoBaseY end
+					if tonumber(d.baseY) then customBaseY = tonumber(d.baseY) end
+					if typeof(d.scanObstacle) == "boolean" then scanObstacleEnabled = d.scanObstacle end
+					if typeof(d.altSymbol) == "string" then altSymbol = d.altSymbol end
+					if typeof(d.altIsLeaderButtonEnabled) == "boolean" then altIsLeaderButtonEnabled = d.altIsLeaderButtonEnabled end
+					if tonumber(d.delayR97) and tonumber(d.delayR97) >= 0 then delayR97 = tonumber(d.delayR97) end
+					if tonumber(d.delayGo97) and tonumber(d.delayGo97) >= 0 then delayGo97 = tonumber(d.delayGo97) end
+					if tonumber(d.delayRZero) and tonumber(d.delayRZero) >= 0 then delayRZero = tonumber(d.delayRZero) end
+					if tonumber(d.delayGoZero) and tonumber(d.delayGoZero) >= 0 then delayGoZero = tonumber(d.delayGoZero) end
+					if typeof(d.autoPressR97Enabled) == "boolean" then autoPressR97Enabled = d.autoPressR97Enabled end
+					if typeof(d.autoPressRZeroEnabled) == "boolean" then autoPressRZeroEnabled = d.autoPressRZeroEnabled end
+					if typeof(d.altFreezeEnabled) == "boolean" then altFreezeEnabled = d.altFreezeEnabled end
+					if typeof(d.whitelist) == "table" then
+						commandWhitelist = {}
+						for _, v in ipairs(d.whitelist) do
+							if typeof(v) == "string" and trimStr(v) ~= "" then
+								addToWhitelistExact(v)
+							end
+						end
+					end
+				end
+			end
 		end
 	end
-
-	OwnerName = DEFAULT_OWNER_NAME
-	isOwner = isLocalPlayerOwner()
-	role = isOwner and "owner" or "alt"
 	syncConfigVars(false)
 end
 
@@ -428,30 +352,23 @@ local function saveConfig()
 		delayRZero = delayRZero, delayGoZero = delayGoZero,
 		autoPressR97Enabled = autoPressR97Enabled, autoPressRZeroEnabled = autoPressRZeroEnabled,
 		altFreezeEnabled = altFreezeEnabled,
-		antiAfkEnabled = isAntiAfkEnabled,
-		mainGuiPos = sanitizePosTable(mainGuiPos, DEFAULT_MAIN_GUI_POS),
-		mbGuiPos = sanitizePosTable(mbGuiPos, DEFAULT_MB_GUI_POS),
 		whitelist = table.clone(commandWhitelist),
 	}
 	local encoded = HttpService:JSONEncode(payload)
 	pcall(function()
-		writefile(getAccountConfigFile(), encoded)
-		if isOwner then
-			writefile(OWNER_SETTINGS_FILE, encoded)
-		else
-			writefile(SETTINGS_FILE, encoded)
-		end
+		writefile(getConfigFilePath(), encoded)
+		writefile(OWNER_SETTINGS_FILE, encoded)
+		writefile(SETTINGS_FILE, encoded)
 	end)
 end
 
 loadSavedConfig()
 
-local function applyOwnerNameChangeFromGui(newName)
-	local cleaned = trimStr(unwrapBraces(newName))
+local function applyOwnerNameChange(newName)
+	local cleaned = trimStr(newName)
 	if cleaned == "" then return false end
 	OwnerName = cleaned
-	memorySpeedConfig.ownerName = OwnerName
-	isOwner = isLocalPlayerOwner()
+	isOwner = (normStr(LocalPlayer.Name) == normStr(OwnerName))
 	role = isOwner and "owner" or "alt"
 	saveConfig()
 	if rebuildAllGuis then
@@ -468,7 +385,7 @@ local ANTI_TAG_MAP = {
 	basey = "base_y", toggle_scan = "toggle scan", ena_lowreset = "ena lowreset",
 	lowreset = "low_reset", cmd_ta = "cmd ta", cmd_tv = "cmd tv",
 	whitelistadd = "wl add", whitelistdel = "wl del", whitelist = "wl list",
-	reset = "re_set", platform = "plat_form", antiafk = "anti_afk",
+	reset = "re_set", platform = "plat_form",
 }
 
 local function antiTagText(text)
@@ -1000,68 +917,24 @@ local function stopAltFlows()
 end
 
 -- ==========================================
--- RESET, ẤN R (CHỈ ALT) & ANTI AFK (MỖI 10P ẤN M)
+-- RESET & ẤN R (CHỈ ALT)
 -- ==========================================
-local function pressVirtualKey(keyCode, vkHex)
+local function pressKeyR()
 	if isUnloaded then return end
 	pcall(function()
 		if typeof(keypress) == "function" and typeof(keyrelease) == "function" then
-			keypress(vkHex); task.wait(0.08); keyrelease(vkHex)
+			keypress(0x52); task.wait(0.08); keyrelease(0x52)
 		elseif typeof(keytap) == "function" then
-			keytap(vkHex)
+			keytap(0x52)
 		end
 	end)
 	pcall(function()
 		if VirtualInputManager then
-			VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
+			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.R, false, game)
 			task.wait(0.08)
-			VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
+			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.R, false, game)
 		end
 	end)
-end
-
-local function pressKeyR()
-	pressVirtualKey(Enum.KeyCode.R, 0x52)
-end
-
-local function pressKeyM()
-	pressVirtualKey(Enum.KeyCode.M, 0x4D)
-end
-
-local function stopAntiAfkLoop()
-	antiAfkToken += 1
-	antiAfkThread = nil
-end
-
-local function startAntiAfkLoop()
-	stopAntiAfkLoop()
-	if isUnloaded or not isAntiAfkEnabled then return end
-	local myToken = antiAfkToken
-	antiAfkThread = task.spawn(function()
-		while not isUnloaded and isAntiAfkEnabled and antiAfkToken == myToken do
-			local elapsed = 0
-			while elapsed < ANTI_AFK_INTERVAL_SEC do
-				if isUnloaded or not isAntiAfkEnabled or antiAfkToken ~= myToken then return end
-				local step = math.min(1, ANTI_AFK_INTERVAL_SEC - elapsed)
-				elapsed += task.wait(step)
-			end
-			if isUnloaded or not isAntiAfkEnabled or antiAfkToken ~= myToken then return end
-			pressKeyM()
-		end
-		if antiAfkToken == myToken then antiAfkThread = nil end
-	end)
-end
-
-local function setAntiAfkEnabled(enabled)
-	if isUnloaded then return end
-	isAntiAfkEnabled = enabled and true or false
-	if isAntiAfkEnabled then
-		startAntiAfkLoop()
-	else
-		stopAntiAfkLoop()
-	end
-	saveConfig()
-	callUiRefresh("antiAfk")
 end
 
 local function waitForRespawnAndGoUp(myFlowToken, goDelay, mode)
@@ -1349,7 +1222,7 @@ local function setScanObstacleState(enabled)
 end
 
 -- ==========================================
--- GỌI VỊ TRÍ & LỆNH CHAT (CHỈ ĐIỀU KHIỂN ALT)
+-- GỌI VỊ TRÍ & LỆNH CHAT (OWNER + WHITELIST)
 -- ==========================================
 local function parseCallMessage(msg)
 	if typeof(msg) ~= "string" then return nil end
@@ -1373,12 +1246,12 @@ end
 local function announceCommands(isEN)
 	if not isAltReplyLeader() then return end
 	local lines = isEN and {
-		"Commands: re, stop, tspeed:{num}, dspeed:{num}, autobase_y, basey:{num}, toggle_scan, tfreeze, antiafk",
-		"More: r97:{s}, go97:{s}, r0:{s}, go0:{s}, tr97, tr0, ena_lowreset, go, cmd_ta, cmd_tv",
+		"Commands: re, stop, tspeed:{num}, dspeed:{num}, autobase_y, basey:{num}, toggle_scan, tfreeze",
+		"More: r97:{s}, go97:{s}, r0:{s}, go0:{s}, tr97, tr0, ena_lowreset, go, upd, cmd_ta, cmd_tv",
 		"Whitelist: whitelistadd:{name}, whitelistdel:{name}, whitelist",
 	} or {
-		"Lenh: re, stop, tspeed:{so}, dspeed:{so}, autobase_y, basey:{so}, toggle_scan, tfreeze, antiafk",
-		"Them: r97:{s}, go97:{s}, r0:{s}, go0:{s}, tr97, tr0, ena_lowreset, go, cmd_ta, cmd_tv",
+		"Lenh: re, stop, tspeed:{so}, dspeed:{so}, autobase_y, basey:{so}, toggle_scan, tfreeze",
+		"Them: r97:{s}, go97:{s}, r0:{s}, go0:{s}, tr97, tr0, ena_lowreset, go, upd, cmd_ta, cmd_tv",
 		"Whitelist: whitelistadd:{ten}, whitelistdel:{ten}, whitelist",
 	}
 	task.spawn(function()
@@ -1424,7 +1297,7 @@ local function handleAuthorizedChatCommand(rawMsg, senderName)
 	if role == "alt" then
 		local wlAddArg = msg:match("^[%$]?whitelistadd%s*:?%s*(.+)$")
 		if wlAddArg then
-			local query = unwrapBraces(wlAddArg)
+			local query = trimStr(wlAddArg)
 			local targetPlr = resolvePlayerByShortName(query)
 			local finalName = targetPlr and targetPlr.Name or query
 			local added = addToWhitelistExact(finalName)
@@ -1435,9 +1308,9 @@ local function handleAuthorizedChatCommand(rawMsg, senderName)
 
 		local wlDelArg = msg:match("^[%$]?whitelistdel%s*:?%s*(.+)$")
 		if wlDelArg then
-			local removed = removeFromWhitelistMatching(unwrapBraces(wlDelArg))
+			local removed = removeFromWhitelistMatching(wlDelArg)
 			saveConfig()
-			sendLeaderSharedChat(removed and ("Removed whitelist: " .. table.concat(removed, ", ")) or ("Not found in whitelist: " .. unwrapBraces(wlDelArg)))
+			sendLeaderSharedChat(removed and ("Removed whitelist: " .. table.concat(removed, ", ")) or ("Not found in whitelist: " .. trimStr(wlDelArg)))
 			return
 		end
 
@@ -1449,12 +1322,6 @@ local function handleAuthorizedChatCommand(rawMsg, senderName)
 
 		if lower == "$cmd_ta" or lower == "$cmd_tv" then
 			announceCommands(lower == "$cmd_ta")
-			return
-		end
-
-		if lower == "$antiafk" or lower == "antiafk" then
-			setAntiAfkEnabled(not isAntiAfkEnabled)
-			sendAntiTagChat("Anti AFK (10p -> M): " .. (isAntiAfkEnabled and "ON" or "OFF"))
 			return
 		end
 
@@ -1484,6 +1351,9 @@ local function handleAuthorizedChatCommand(rawMsg, senderName)
 			stopKillFarm(true); respawnMovePending = false
 			if not isButtonMode then isActive = true; callUiRefresh("action") end
 			sendAntiTagChat("Moving to set position with obstacle dodge"); goUpToPlatform(); return
+		elseif lower == "$upd" then
+			sendAntiTagChat("Updating script now")
+			if triggerAutoUpdate then triggerAutoUpdate(nil) end; return
 		end
 
 		if applyPositiveSpeed(lower, "%$tspeed", "Tween speed", function(n) TWEEN_SPEED = n end) then return end
@@ -1527,15 +1397,8 @@ local function isAuthorizedCommander(plr, fallbackName)
 	return false
 end
 
-trackConn(LocalPlayer.Chatted:Connect(function(message)
-	if isUnloaded or typeof(message) ~= "string" then return end
-	if role == "alt" and isWhitelistedPlayer(LocalPlayer) then
-		handleAuthorizedChatCommand(message, LocalPlayer.Name)
-	end
-end))
-
 trackConn(TextChatService.MessageReceived:Connect(function(m)
-	if isUnloaded or typeof(m.Text) ~= "string" or role ~= "alt" then return end
+	if isUnloaded or role ~= "alt" then return end
 	local sName = m.TextSource and m.TextSource.Name or nil
 	local sender = m.TextSource and Players:GetPlayerByUserId(m.TextSource.UserId)
 	if isAuthorizedCommander(sender, sName) then
@@ -1544,8 +1407,7 @@ trackConn(TextChatService.MessageReceived:Connect(function(m)
 end))
 
 trackConn(Players.PlayerChatted:Connect(function(_, sender, message)
-	if isUnloaded or typeof(message) ~= "string" or role ~= "alt" then return end
-	if isAuthorizedCommander(sender, sender and sender.Name) then
+	if not isUnloaded and role == "alt" and isAuthorizedCommander(sender, sender and sender.Name) then
 		handleAuthorizedChatCommand(message, sender and sender.Name)
 	end
 end))
@@ -2038,7 +1900,7 @@ local function setMbRegionMode(enabled)
 end
 
 -- ==========================================
--- CHẾT / RESPAWN & UNLOAD
+-- CHẾT / RESPAWN, UNLOAD & UPDATE
 -- ==========================================
 local function hookCharacter(char)
 	if isUnloaded then return end
@@ -2077,12 +1939,10 @@ end))
 
 local function unloadScript()
 	if isUnloaded then return end
-	saveConfig()
 	isUnloaded = true
-	isActive, isAutoReset97, isAutoPressROnZeroHp, isKillFarm, isAntiAfkEnabled = false, false, false, false, false
+	isActive, isAutoReset97, isAutoPressROnZeroHp, isKillFarm = false, false, false, false
 	killFarmThread, manualResetBusy, lowResetBusy, zeroHpPressBusy, pendingLowResetDelayForZeroHp, respawnMovePending = nil, false, false, false, false, false
 	low97FlowToken += 1; zeroHpFlowToken += 1
-	stopAntiAfkLoop()
 	cachedRayParams, cachedRayChar = nil, nil
 
 	stopMapBreakEmergency()
@@ -2095,9 +1955,9 @@ local function unloadScript()
 	table.clear(connections)
 
 	if activeGui and activeGui.Parent then pcall(function() activeGui:Destroy() end) end
-	activeGui, mainFrameRef = nil, nil
+	activeGui = nil
 	if mapBreakGui and mapBreakGui.Parent then pcall(function() mapBreakGui:Destroy() end) end
-	mapBreakGui, mbFrameRef = nil, nil
+	mapBreakGui = nil
 
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
 	for _, gName in ipairs({ "SkyPlatformControlGui", "MapBreakMergedGui" }) do
@@ -2109,35 +1969,45 @@ local function unloadScript()
 	table.clear(uiRefreshLists)
 end
 
--- ==========================================
--- GUI (SKY PLATFORM + MAP BREAK + LƯU VỊ TRÍ GUI)
--- ==========================================
-local function bindPersistentFramePosition(frameObj, posRefGetter, posRefSetter)
-	if not frameObj then return end
-	local cur = sanitizePosTable(posRefGetter(), DEFAULT_MAIN_GUI_POS)
-	frameObj.Position = UDim2.fromOffset(cur.x, cur.y)
+local function fetchNoCacheRaw(url)
+	local sep = string.find(url, "?", 1, true) and "&" or "?"
+	return game:HttpGet(url .. sep .. "t=" .. os.time() .. "_" .. math.random(1000, 9999), true)
+end
 
-	local lastSavedX, lastSavedY = cur.x, cur.y
-	local function syncPosNow()
-		if isUnloaded or not frameObj or not frameObj.Parent then return end
-		local xVal = math.round(frameObj.Position.X.Offset)
-		local yVal = math.round(frameObj.Position.Y.Offset)
-		if xVal == lastSavedX and yVal == lastSavedY then return end
-		lastSavedX, lastSavedY = xVal, yVal
-		posRefSetter({ x = xVal, y = yVal })
-		saveConfig()
+triggerAutoUpdate = function(updateBtn)
+	if isUnloaded or isUpdating then return end
+	isUpdating = true
+	local oldText = updateBtn and updateBtn.Text or "UPDATE"
+	local oldColor = updateBtn and updateBtn.BackgroundColor3 or Color3.fromRGB(35, 115, 165)
+	local function setBtn(txt, col)
+		if updateBtn and updateBtn.Parent then updateBtn.Text = txt; if col then updateBtn.BackgroundColor3 = col end end
 	end
 
-	frameObj:GetPropertyChangedSignal("Position"):Connect(function()
-		if isUnloaded then return end
-		task.defer(function()
-			if not isUnloaded and frameObj and frameObj.Parent then
-				syncPosNow()
-			end
-		end)
+	setBtn("CHECKING...", Color3.fromRGB(165, 125, 35))
+	task.spawn(function()
+		local okFetch, rawCode = pcall(fetchNoCacheRaw, SCRIPT_RAW_URL)
+		if not okFetch or typeof(rawCode) ~= "string" or #rawCode == 0 then
+			isUpdating = false; setBtn("FETCH FAIL", Color3.fromRGB(165, 45, 55))
+			task.delay(1.8, function() if not isUnloaded and not isUpdating then setBtn(oldText, oldColor) end end)
+			return
+		end
+		setBtn("UPDATING...", Color3.fromRGB(35, 135, 185))
+		local compiledFn, compileErr = loadstring(rawCode)
+		if not compiledFn then
+			isUpdating = false; warn("[SkyPlatform Update] Compile error:", compileErr)
+			setBtn("SYNTAX ERR", Color3.fromRGB(165, 45, 55))
+			task.delay(2, function() if not isUnloaded and not isUpdating then setBtn(oldText, oldColor) end end)
+			return
+		end
+		unloadScript(); task.wait(0.05)
+		local okRun, runErr = pcall(compiledFn)
+		if not okRun then warn("[SkyPlatform Update] Runtime error:", runErr) end
 	end)
 end
 
+-- ==========================================
+-- GUI (SKY PLATFORM + MAP BREAK)
+-- ==========================================
 local function createButton(parent, name, size, pos, bgColor, text, font, textSize)
 	local btn = Instance.new("TextButton")
 	btn.Name, btn.Size, btn.Position = name, size, pos
@@ -2155,13 +2025,13 @@ local function createLabeledRow(parent, name, yPos, labelText, initialText, plac
 	local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 6); rc.Parent = row
 
 	local lbl = Instance.new("TextLabel")
-	lbl.Size, lbl.Position = UDim2.new(0.50, -4, 1, 0), UDim2.fromOffset(6, 0)
+	lbl.Size, lbl.Position = UDim2.new(0.54, -4, 1, 0), UDim2.fromOffset(6, 0)
 	lbl.BackgroundTransparency, lbl.Text = 1, labelText
 	lbl.TextColor3, lbl.Font, lbl.TextSize = Color3.fromRGB(215, 220, 232), Enum.Font.GothamSemibold, 10
 	lbl.TextXAlignment, lbl.Parent = Enum.TextXAlignment.Left, row
 
 	local box = Instance.new("TextBox")
-	box.Name, box.Size, box.Position = "InputBox", UDim2.new(0.48, -4, 0, 18), UDim2.new(0.52, 0, 0.5, -9)
+	box.Name, box.Size, box.Position = "InputBox", UDim2.new(0.44, -4, 0, 18), UDim2.new(0.56, 0, 0.5, -9)
 	box.BackgroundColor3, box.Text, box.PlaceholderText = Color3.fromRGB(24, 26, 32), initialText, placeholderText
 	box.PlaceholderColor3, box.TextColor3 = Color3.fromRGB(130, 136, 152), Color3.fromRGB(255, 235, 165)
 	box.Font, box.TextSize, box.ClearTextOnFocus, box.Parent = Enum.Font.GothamBold, 10, false, row
@@ -2283,294 +2153,438 @@ local function populateAltControls(container, startY, includeActionHeader)
 		box.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
 	end)
 
-	local autoBaseYBtn = createButton(container, "AutoBaseYButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, y + 364), Color3.fromRGB(40, 43, 52), "", Enum.Font.GothamSemibold, 10)
-	bindToggleButton(autoBaseYBtn, "autoBaseY", function() return autoBaseYEnabled end, "[✓] Base Y (BẬT)", "[ ] Base Y (TẮT)", Color3.fromRGB(45, 125, 95), Color3.fromRGB(40, 43, 52))
+	local autoBaseYBtn = createButton(container, "AutoBaseYButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, y + 364), Color3.fromRGB(40, 43, 52), "", Enum.Font.GothamSemibold, 11)
+	bindToggleButton(autoBaseYBtn, "autoBaseY", function() return autoBaseYEnabled end, "[✓] Base Y (BẬT)", "[ ] Base Y (TẮT)", Color3.fromRGB(45, 130, 145), Color3.fromRGB(40, 43, 52))
 	autoBaseYBtn.MouseButton1Click:Connect(function() if not isUnloaded then setAutoBaseYState(not autoBaseYEnabled) end end)
 
-	local altFreezeBtn = createButton(container, "AltFreezeToggleBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, y + 389), Color3.fromRGB(45, 115, 155), "", Enum.Font.GothamSemibold, 10)
-	bindToggleButton(altFreezeBtn, "altFreeze", function() return altFreezeEnabled end, "[✓] Freeze lên vị trí: BẬT", "[ ] Freeze lên vị trí: TẮT", Color3.fromRGB(45, 115, 155), Color3.fromRGB(85, 50, 55))
+	local altFreezeBtn = createButton(container, "AltFreezeToggleBtn", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, y + 391), Color3.fromRGB(45, 120, 165), "", Enum.Font.GothamSemibold, 11)
+	bindToggleButton(altFreezeBtn, "altFreeze", function() return altFreezeEnabled end, "[✓] Freeze lên vị trí: BẬT", "[ ] Freeze lên vị trí: TẮT", Color3.fromRGB(45, 120, 165), Color3.fromRGB(85, 50, 55))
 	altFreezeBtn.MouseButton1Click:Connect(function() if not isUnloaded then setAltFreezeToggle(not altFreezeEnabled) end end)
 
-	local scanBtn = createButton(container, "ScanObstacleButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, y + 414), Color3.fromRGB(45, 125, 95), "", Enum.Font.GothamSemibold, 10)
-	bindToggleButton(scanBtn, "scan", function() return scanObstacleEnabled end, "[✓] Quét vật cản: BẬT", "[ ] Quét vật cản: TẮT", Color3.fromRGB(45, 125, 95), Color3.fromRGB(85, 50, 55))
+	local scanBtn = createButton(container, "ScanToggleButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, y + 418), Color3.fromRGB(45, 130, 145), "", Enum.Font.GothamSemibold, 11)
+	bindToggleButton(scanBtn, "scan", function() return scanObstacleEnabled end, "[✓] Quét vật cản: BẬT", "[ ] Quét vật cản: TẮT", Color3.fromRGB(45, 130, 145), Color3.fromRGB(95, 55, 55))
 	scanBtn.MouseButton1Click:Connect(function() if not isUnloaded then setScanObstacleState(not scanObstacleEnabled) end end)
 
 	registerUiRefresh("altInputs", function()
 		if isUnloaded then return end
-		symbolBox.Text, delayR97Box.Text, delayGo97Box.Text = altSymbol, tostring(delayR97), tostring(delayGo97)
-		delayRZeroBox.Text, delayGoZeroBox.Text = tostring(delayRZero), tostring(delayGoZero)
-		tweenBox.Text, dodgeBox.Text = tostring(TWEEN_SPEED), tostring(DODGE_SPEED)
-		baseYBox.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
+		if symbolBox and symbolBox.Parent then symbolBox.Text = tostring(altSymbol or "") end
+		if delayR97Box and delayR97Box.Parent then delayR97Box.Text = tostring(delayR97) end
+		if delayGo97Box and delayGo97Box.Parent then delayGo97Box.Text = tostring(delayGo97) end
+		if delayRZeroBox and delayRZeroBox.Parent then delayRZeroBox.Text = tostring(delayRZero) end
+		if delayGoZeroBox and delayGoZeroBox.Parent then delayGoZeroBox.Text = tostring(delayGoZero) end
+		if tweenBox and tweenBox.Parent then tweenBox.Text = tostring(TWEEN_SPEED) end
+		if dodgeBox and dodgeBox.Parent then dodgeBox.Text = tostring(DODGE_SPEED) end
+		if baseYBox and baseYBox.Parent then baseYBox.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "" end
+		callUiRefresh("altStatus")
 	end)
-	return y + 444
+
+	return y + 449
 end
 
-local function createAntiAfkToggleButton(parent, name, pos)
-	local btn = createButton(parent, name, UDim2.new(1, -16, 0, 22), pos, Color3.fromRGB(50, 56, 70), "", Enum.Font.GothamBold, 10)
-	bindToggleButton(btn, "antiAfk", function() return isAntiAfkEnabled end, "[✓] Anti AFK (10p -> M): BẬT", "[ ] Anti AFK (10p -> M): TẮT", Color3.fromRGB(45, 145, 105), Color3.fromRGB(50, 56, 70))
-	btn.MouseButton1Click:Connect(function()
-		if not isUnloaded then setAntiAfkEnabled(not isAntiAfkEnabled) end
-	end)
-	return btn
+local function buildOwnerAltMirrorPanel(parentGui)
+	local panel = Instance.new("Frame")
+	panel.Name, panel.Size = "OwnerAltMirrorPanel", UDim2.fromOffset(236, 490)
+	panel.Position = UDim2.new(0.5, 142, 0.04, 0)
+	panel.BackgroundColor3, panel.BorderSizePixel = Color3.fromRGB(28, 30, 36), 0
+	panel.Active, panel.Draggable, panel.Visible, panel.Parent = true, true, false, parentGui
+	local pc = Instance.new("UICorner"); pc.CornerRadius = UDim.new(0, 8); pc.Parent = panel
+
+	local pTitle = Instance.new("TextLabel")
+	pTitle.Size, pTitle.Position, pTitle.BackgroundTransparency = UDim2.new(1, -40, 0, 22), UDim2.fromOffset(8, 6), 1
+	pTitle.Text, pTitle.TextColor3 = "panel alt", Color3.fromRGB(255, 190, 80)
+	pTitle.Font, pTitle.TextSize, pTitle.TextXAlignment, pTitle.Parent = Enum.Font.GothamBold, 13, Enum.TextXAlignment.Left, panel
+
+	local closeBtn = createButton(panel, "CloseAltMirrorBtn", UDim2.fromOffset(24, 20), UDim2.new(1, -32, 0, 7), Color3.fromRGB(130, 40, 50), "X", Enum.Font.GothamBold, 11)
+	closeBtn.MouseButton1Click:Connect(function() panel.Visible = false end)
+
+	populateAltControls(panel, 32, false)
+	return panel
 end
 
-local function buildMainGui()
-	if activeGui and activeGui.Parent then pcall(function() activeGui:Destroy() end); activeGui = nil end
-	mainFrameRef = nil
-	table.clear(uiRefreshLists)
+local function buildMapBreakGui()
+	if isUnloaded then return end
+	local pg = LocalPlayer:WaitForChild("PlayerGui")
+	local old = pg:FindFirstChild("MapBreakMergedGui")
+	if old then old:Destroy() end
 
-	local playerGui = LocalPlayer:WaitForChild("PlayerGui")
-	local gui = Instance.new("ScreenGui")
-	gui.Name, gui.ResetOnSpawn, gui.ZIndexBehavior, gui.Parent = "SkyPlatformControlGui", false, Enum.ZIndexBehavior.Sibling, playerGui
-	activeGui = gui
+	local sg = Instance.new("ScreenGui")
+	sg.Name, sg.ResetOnSpawn, sg.Parent = "MapBreakMergedGui", false, pg
+	mapBreakGui = sg
 
-	local panelHeight = isOwner and 780 or 556
 	local frame = Instance.new("Frame")
-	frame.Name, frame.Size, frame.Position = "ControlPanel", UDim2.fromOffset(224, panelHeight), UDim2.fromOffset(mainGuiPos.x, mainGuiPos.y)
-	frame.BackgroundColor3, frame.BorderSizePixel = Color3.fromRGB(24, 26, 32), 0
-	frame.Active, frame.Draggable, frame.Parent = true, true, gui
-	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
-	mainFrameRef = frame
-
-	bindPersistentFramePosition(frame, function() return mainGuiPos end, function(posTbl)
-		mainGuiPos = sanitizePosTable(posTbl, DEFAULT_MAIN_GUI_POS)
-	end)
-
-	local titleBar = Instance.new("Frame")
-	titleBar.Size, titleBar.BackgroundColor3, titleBar.BorderSizePixel, titleBar.Parent = UDim2.new(1, 0, 0, 26), Color3.fromRGB(34, 37, 46), 0, frame
-	Instance.new("UICorner", titleBar).CornerRadius = UDim.new(0, 8)
+	frame.Size, frame.Position = UDim2.fromOffset(252, 514), UDim2.new(0.5, -396, 0.04, 0)
+	frame.BackgroundColor3, frame.BorderSizePixel = Color3.fromRGB(24, 26, 33), 0
+	frame.Active, frame.Draggable, frame.Parent = true, true, sg
+	local fc = Instance.new("UICorner"); fc.CornerRadius = UDim.new(0, 8); fc.Parent = frame
 
 	local title = Instance.new("TextLabel")
-	title.Size, title.Position = UDim2.new(1, -10, 1, 0), UDim2.fromOffset(8, 0)
-	title.BackgroundTransparency, title.Text = 1, (isOwner and "panel owner" or "panel alt")
-	title.TextColor3, title.Font, title.TextSize = Color3.fromRGB(235, 238, 245), Enum.Font.GothamBold, 11
-	title.TextXAlignment, title.Parent = Enum.TextXAlignment.Left, titleBar
+	title.Size, title.Position, title.BackgroundTransparency = UDim2.new(1, -16, 0, 24), UDim2.fromOffset(10, 4), 1
+	title.Text, title.TextColor3 = "MAP BREAK • VÙNG & ORBIT", Color3.fromRGB(120, 215, 255)
+	title.Font, title.TextSize, title.TextXAlignment, title.Parent = Enum.Font.GothamBold, 11, Enum.TextXAlignment.Left, frame
 
-	createLabeledRow(frame, "OwnerNameRow", 30, "Owner Name", OwnerName, "nhập tên owner...", function(raw, box)
+	local modeTickBtn = createButton(frame, "MbModeBtn", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 30), Color3.fromRGB(52, 56, 68), "", Enum.Font.GothamBold, 10)
+	registerUiRefresh("mbRegionMode", function()
+		if isUnloaded or not modeTickBtn or not modeTickBtn.Parent then return end
+		if mbCfg.regionMode then
+			modeTickBtn.Text = "[✓] Chế độ Chọn vùng: BẬT"
+			modeTickBtn.BackgroundColor3 = Color3.fromRGB(46, 134, 214)
+		else
+			modeTickBtn.Text = "[ ] Chế độ Chọn vùng: TẮT (Orbit)"
+			modeTickBtn.BackgroundColor3 = Color3.fromRGB(52, 56, 68)
+		end
+	end)
+	modeTickBtn.MouseButton1Click:Connect(function()
+		if not isUnloaded then setMbRegionMode(not mbCfg.regionMode) end
+	end)
+
+	local p1Btn = createButton(frame, "MbP1Btn", UDim2.new(0.34, -8, 0, 24), UDim2.fromOffset(8, 58), Color3.fromRGB(88, 68, 152), "VÙNG 1", Enum.Font.GothamBold, 9)
+	local p2Btn = createButton(frame, "MbP2Btn", UDim2.new(0.34, -8, 0, 24), UDim2.new(0.34, 2, 0, 58), Color3.fromRGB(88, 68, 152), "VÙNG 2", Enum.Font.GothamBold, 9)
+	local clrBtn = createButton(frame, "MbClrBtn", UDim2.new(0.32, -6, 0, 24), UDim2.new(0.68, 2, 0, 58), Color3.fromRGB(120, 62, 62), "XÓA VÙNG", Enum.Font.GothamBold, 9)
+
+	p1Btn.MouseButton1Click:Connect(function()
+		if setMbRegionPoint(1) then
+			p1Btn.Text = "LƯU V1!"; p1Btn.BackgroundColor3 = Color3.fromRGB(42, 162, 96)
+			task.delay(0.9, function()
+				if not isUnloaded and p1Btn.Parent then p1Btn.Text = "VÙNG 1"; p1Btn.BackgroundColor3 = Color3.fromRGB(88, 68, 152) end
+			end)
+		end
+	end)
+
+	p2Btn.MouseButton1Click:Connect(function()
+		if setMbRegionPoint(2) then
+			p2Btn.Text = "LƯU V2!"; p2Btn.BackgroundColor3 = Color3.fromRGB(42, 162, 96)
+			task.delay(0.9, function()
+				if not isUnloaded and p2Btn.Parent then p2Btn.Text = "VÙNG 2"; p2Btn.BackgroundColor3 = Color3.fromRGB(88, 68, 152) end
+			end)
+		end
+	end)
+
+	clrBtn.MouseButton1Click:Connect(function()
+		if not isUnloaded then
+			clearMbRegionPoints()
+			clrBtn.Text = "ĐÃ XÓA!"
+			task.delay(0.8, function()
+				if not isUnloaded and clrBtn.Parent then clrBtn.Text = "XÓA VÙNG" end
+			end)
+		end
+	end)
+
+	local regionInfoLbl = Instance.new("TextLabel")
+	regionInfoLbl.Size, regionInfoLbl.Position = UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 86)
+	regionInfoLbl.BackgroundColor3, regionInfoLbl.TextColor3 = Color3.fromRGB(18, 20, 26), Color3.fromRGB(175, 184, 204)
+	regionInfoLbl.Font, regionInfoLbl.TextSize, regionInfoLbl.Parent = Enum.Font.GothamBold, 8.5, frame
+	local ric = Instance.new("UICorner"); ric.CornerRadius = UDim.new(0, 5); ric.Parent = regionInfoLbl
+
+	registerUiRefresh("mbRegionInfo", function()
+		if isUnloaded or not regionInfoLbl or not regionInfoLbl.Parent then return end
+		local s1 = mbCfg.point1 and string.format("(%d,%d,%d)", math.round(mbCfg.point1.X), math.round(mbCfg.point1.Y), math.round(mbCfg.point1.Z)) or "chưa có"
+		local s2 = mbCfg.point2 and string.format("(%d,%d,%d)", math.round(mbCfg.point2.X), math.round(mbCfg.point2.Y), math.round(mbCfg.point2.Z)) or "chưa có"
+		if mbCfg.point1 and mbCfg.point2 then
+			local wx = math.round(math.abs(mbCfg.point2.X - mbCfg.point1.X))
+			local wz = math.round(math.abs(mbCfg.point2.Z - mbCfg.point1.Z))
+			regionInfoLbl.Text = string.format("V1:%s V2:%s\nRộng X:%d | Sâu Z:%d", s1, s2, wx, wz)
+			regionInfoLbl.TextColor3 = Color3.fromRGB(130, 240, 175)
+		else
+			regionInfoLbl.Text = string.format("V1: %s | V2: %s", s1, s2)
+			regionInfoLbl.TextColor3 = Color3.fromRGB(245, 185, 95)
+		end
+	end)
+
+	local centerLbl = Instance.new("TextLabel")
+	centerLbl.Size, centerLbl.Position = UDim2.new(1, -16, 0, 18), UDim2.fromOffset(8, 118)
+	centerLbl.BackgroundColor3, centerLbl.TextColor3 = Color3.fromRGB(18, 20, 26), Color3.fromRGB(175, 184, 204)
+	centerLbl.Font, centerLbl.TextSize, centerLbl.Parent = Enum.Font.GothamBold, 9, frame
+	local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(0, 5); cc.Parent = centerLbl
+
+	registerUiRefresh("mbCenter", function()
+		if isUnloaded or not centerLbl or not centerLbl.Parent then return end
+		if mbCfg.centerPos then
+			centerLbl.Text = string.format("Tâm Orbit: (%d, %d, %d)", math.round(mbCfg.centerPos.X), math.round(mbCfg.centerPos.Y), math.round(mbCfg.centerPos.Z))
+			centerLbl.TextColor3 = Color3.fromRGB(130, 240, 175)
+		else
+			centerLbl.Text = "Tâm Orbit: Chưa đặt (tính từ chân)"
+			centerLbl.TextColor3 = Color3.fromRGB(175, 184, 204)
+		end
+	end)
+
+	local setCenterBtn = createButton(frame, "MbSetCenterBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 140), Color3.fromRGB(66, 76, 112), "SET TÂM ORBIT (TÍNH TỪ CHÂN)", Enum.Font.GothamBold, 9)
+	setCenterBtn.MouseButton1Click:Connect(function()
+		if setMbCenterFromFeet() then
+			setCenterBtn.Text = "ĐÃ LƯU TÂM!"; setCenterBtn.BackgroundColor3 = Color3.fromRGB(42, 162, 96)
+			task.delay(0.9, function()
+				if not isUnloaded and setCenterBtn.Parent then
+					setCenterBtn.Text = "SET TÂM ORBIT (TÍNH TỪ CHÂN)"; setCenterBtn.BackgroundColor3 = Color3.fromRGB(66, 76, 112)
+				end
+			end)
+		end
+	end)
+
+	createLabeledRow(frame, "MbFootDropRow", 168, "Từ chân xuống (-studs)", tostring(mbCfg.footDropStuds), "0", function(raw, box)
+		local n = tonumber(raw); if n and n >= 0 then mbCfg.footDropStuds = n; saveMapBreakConfig() end
+		box.Text = tostring(mbCfg.footDropStuds)
+	end)
+	createLabeledRow(frame, "MbRegionSpeedRow", 195, "Tốc độ quét vùng", tostring(mbCfg.regionSpeed), "150", function(raw, box)
+		local n = tonumber(raw); if n and n > 0 then mbCfg.regionSpeed = n; saveMapBreakConfig() end
+		box.Text = tostring(mbCfg.regionSpeed)
+	end)
+	createLabeledRow(frame, "MbRegionThickRow", 222, "Độ dày luồng quét", tostring(mbCfg.regionThickness), "14", function(raw, box)
+		local n = tonumber(raw); if n and n >= 1 then mbCfg.regionThickness = n; saveMapBreakConfig(); refreshMapBreakVisuals() end
+		box.Text = tostring(mbCfg.regionThickness)
+	end)
+	createLabeledRow(frame, "MbRegionRepeatRow", 249, "Số lần lặp lại vùng", tostring(mbCfg.regionRepeatCount), "2", function(raw, box)
+		local n = tonumber(raw); if n and n >= 1 then mbCfg.regionRepeatCount = math.floor(n); saveMapBreakConfig() end
+		box.Text = tostring(mbCfg.regionRepeatCount)
+	end)
+	createLabeledRow(frame, "MbOrbitSpeedRow", 276, "Orbit Speed", tostring(mbCfg.orbitSpeed), "140", function(raw, box)
+		local n = tonumber(raw); if n and n > 0 then mbCfg.orbitSpeed = n; saveMapBreakConfig() end
+		box.Text = tostring(mbCfg.orbitSpeed)
+	end)
+	createLabeledRow(frame, "MbMaxRadRow", 303, "Bán kính tối đa", tostring(mbCfg.maxRadius), "180", function(raw, box)
+		local n = tonumber(raw); if n and n >= 5 then mbCfg.maxRadius = n; saveMapBreakConfig(); refreshMapBreakVisuals() end
+		box.Text = tostring(mbCfg.maxRadius)
+	end)
+	createLabeledRow(frame, "MbClimbStepRow", 330, "Mức tăng Y (+studs)", tostring(mbCfg.climbStepStuds), "10", function(raw, box)
+		local n = tonumber(raw); if n then mbCfg.climbStepStuds = n; saveMapBreakConfig() end
+		box.Text = tostring(mbCfg.climbStepStuds)
+	end)
+	createLabeledRow(frame, "MbMaxClimbRow", 357, "Số lần lên (Orbit)", tostring(mbCfg.maxClimbSteps), "5", function(raw, box)
+		local n = tonumber(raw); if n and n >= 1 then mbCfg.maxClimbSteps = math.floor(n); saveMapBreakConfig() end
+		box.Text = tostring(mbCfg.maxClimbSteps)
+	end)
+
+	local startBtn = createButton(frame, "MbStartBtn", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 388), Color3.fromRGB(42, 162, 96), "START MAP BREAK", Enum.Font.GothamBold, 11)
+	local stopBtn = createButton(frame, "MbStopBtn", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 422), Color3.fromRGB(182, 46, 56), "STOP KHẨN CẤP", Enum.Font.GothamBold, 10)
+
+	registerUiRefresh("mbStatus", function()
+		if isUnloaded or not startBtn or not startBtn.Parent then return end
+		if mbRunning then
+			startBtn.Text = mbCfg.regionMode and "ĐANG QUÉT VÙNG..." or "ĐANG CHẠY ORBIT..."
+			startBtn.BackgroundColor3 = Color3.fromRGB(46, 134, 214)
+		else
+			startBtn.Text = mbCfg.regionMode and "START BREAK THEO VÙNG" or "START MAP BREAK"
+			startBtn.BackgroundColor3 = Color3.fromRGB(42, 162, 96)
+		end
+	end)
+
+	startBtn.MouseButton1Click:Connect(startMapBreak)
+	stopBtn.MouseButton1Click:Connect(stopMapBreakEmergency)
+
+	local footLbl = Instance.new("TextLabel")
+	footLbl.Size, footLbl.Position, footLbl.BackgroundTransparency = UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 458), 1
+	footLbl.Text = "Quét từ Vùng 1 • Tính từ chân (-studs)\nChia nhỏ điểm chống skip • Lưu MapBreakTool_Config.json"
+	footLbl.TextColor3, footLbl.Font, footLbl.TextSize, footLbl.Parent = Color3.fromRGB(145, 154, 175), Enum.Font.Gotham, 9, frame
+
+	for _, k in ipairs({ "mbRegionMode", "mbRegionInfo", "mbCenter", "mbStatus" }) do callUiRefresh(k) end
+	refreshMapBreakVisuals()
+end
+
+local function buildSkyPlatformGui()
+	if isUnloaded then return end
+	local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+	local existing = playerGui:FindFirstChild("SkyPlatformControlGui")
+	if existing then existing:Destroy() end
+
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name, screenGui.ResetOnSpawn, screenGui.Parent = "SkyPlatformControlGui", false, playerGui
+	activeGui = screenGui
+
+	local frame = Instance.new("Frame")
+	frame.Name = "MainFrame"
+	frame.Size = UDim2.fromOffset(isOwner and 268 or 236, isOwner and 596 or 677)
+	frame.Position = UDim2.new(0.5, isOwner and -134 or -118, 0.04, 0)
+	frame.BackgroundColor3, frame.BorderSizePixel = Color3.fromRGB(28, 30, 36), 0
+	frame.Active, frame.Draggable, frame.Parent = true, true, screenGui
+	local fc = Instance.new("UICorner"); fc.CornerRadius = UDim.new(0, 8); fc.Parent = frame
+
+	local title = Instance.new("TextLabel")
+	title.Size, title.Position, title.BackgroundTransparency = UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 6), 1
+	title.Text = isOwner and ("panel owner (" .. OwnerName .. ")") or ("panel alt -> " .. OwnerName)
+	title.TextColor3 = isOwner and Color3.fromRGB(100, 210, 255) or Color3.fromRGB(255, 190, 80)
+	title.Font, title.TextSize, title.TextXAlignment, title.Parent = Enum.Font.GothamBold, 12, Enum.TextXAlignment.Left, frame
+
+	local ownerNameBox = createLabeledRow(frame, "OwnerNameRow", 28, "Owner Name", OwnerName, "tên owner...", function(raw, box)
 		if raw == "" then
 			box.Text = OwnerName
 			return
 		end
-		applyOwnerNameChangeFromGui(raw)
+		if normStr(raw) ~= normStr(OwnerName) then
+			applyOwnerNameChange(raw)
+		else
+			OwnerName = raw
+			saveConfig()
+			box.Text = OwnerName
+		end
 	end)
 
-	local contentY = 58
-	if isOwner then
-		local killFarmBtn = createButton(frame, "OwnerKillFarmButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, contentY), Color3.fromRGB(165, 50, 50), "Kill Farm: TẮT", Enum.Font.GothamBold, 11)
-		registerUiRefresh("action", function()
-			if isUnloaded or not killFarmBtn or not killFarmBtn.Parent then return end
-			killFarmBtn.Text = isKillFarm and "Kill Farm: BẬT" or "Kill Farm: TẮT"
-			killFarmBtn.BackgroundColor3 = isKillFarm and Color3.fromRGB(45, 170, 95) or Color3.fromRGB(165, 50, 50)
-		end)
-		killFarmBtn.MouseButton1Click:Connect(function() if not isUnloaded then toggleKillFarm(not isKillFarm) end end)
+	local topControlsY = 56
 
-		local setPosBtn = createButton(frame, "OwnerSetPointButton", UDim2.new(0.5, -10, 0, 24), UDim2.fromOffset(8, contentY + 30), Color3.fromRGB(45, 120, 170), "Set Vị Trí", Enum.Font.GothamBold, 10)
-		local delPosBtn = createButton(frame, "OwnerDeletePointButton", UDim2.new(0.5, -10, 0, 24), UDim2.new(0.5, 2, 0, contentY + 30), Color3.fromRGB(155, 60, 60), "Xóa Pos", Enum.Font.GothamBold, 10)
-		setPosBtn.MouseButton1Click:Connect(function() if not isUnloaded then setPointOnly() end end)
-		delPosBtn.MouseButton1Click:Connect(function() if not isUnloaded then deleteSelectedPoint() end end)
+	if isOwner then
+		local actionBtn = createButton(frame, "ActionButton", UDim2.new(1, -16, 0, 32), UDim2.fromOffset(8, topControlsY), Color3.fromRGB(50, 54, 65), "TẮT", Enum.Font.GothamBold, 13)
+		registerUiRefresh("action", function()
+			if isUnloaded or not actionBtn or not actionBtn.Parent then return end
+			if isButtonMode then
+				actionBtn.Text, actionBtn.BackgroundColor3 = "LÊN VỊ TRÍ (BẤM)", Color3.fromRGB(0, 140, 210)
+			elseif isActive then
+				actionBtn.Text, actionBtn.BackgroundColor3 = "BẬT", Color3.fromRGB(45, 170, 95)
+			else
+				actionBtn.Text, actionBtn.BackgroundColor3 = "TẮT", Color3.fromRGB(170, 55, 55)
+			end
+		end)
+		actionBtn.MouseButton1Click:Connect(function()
+			if isUnloaded then return end
+			stopKillFarm(true); respawnMovePending = false
+			if isButtonMode then goUpToPlatform()
+			else isActive = not isActive; callUiRefresh("action"); if isActive then goUpToPlatform() else goBackToOrigin() end end
+		end)
+
+		local checkBtn = createButton(frame, "ModeCheckButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, topControlsY + 38), Color3.fromRGB(40, 43, 52), "[ ] Chế độ Nút bấm", Enum.Font.GothamSemibold, 11)
+		checkBtn.MouseButton1Click:Connect(function()
+			if isUnloaded then return end
+			isButtonMode = not isButtonMode
+			if isButtonMode then respawnMovePending = false end
+			checkBtn.Text = isButtonMode and "[✓] Chế độ Nút bấm" or "[ ] Chế độ Nút bấm"
+			checkBtn.BackgroundColor3 = isButtonMode and Color3.fromRGB(60, 95, 140) or Color3.fromRGB(40, 43, 52)
+			callUiRefresh("action")
+		end)
+
+		local altPanelMirror = buildOwnerAltMirrorPanel(screenGui)
+		local openAltPanelBtn = createButton(frame, "OpenAltPanelButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, topControlsY + 67), Color3.fromRGB(145, 100, 35), "MỞ PANEL ALT", Enum.Font.GothamBold, 11)
+		openAltPanelBtn.MouseButton1Click:Connect(function()
+			if not isUnloaded then altPanelMirror.Visible = not altPanelMirror.Visible end
+		end)
+
+		local setPlatBtn = createButton(frame, "SetPlatformButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, topControlsY + 95), Color3.fromRGB(85, 65, 145), "LƯU VỊ TRÍ (LIST)", Enum.Font.GothamBold, 11)
+		local setFb = 0
+		setPlatBtn.MouseButton1Click:Connect(function()
+			if isUnloaded then return end
+			setPointOnly(); setFb += 1; local myFb = setFb
+			setPlatBtn.Text, setPlatBtn.BackgroundColor3 = string.format("ĐÃ LƯU #%d", #savedPositionList), Color3.fromRGB(45, 155, 95)
+			task.delay(1.1, function()
+				if not isUnloaded and setFb == myFb and setPlatBtn and setPlatBtn.Parent then
+					setPlatBtn.Text, setPlatBtn.BackgroundColor3 = "LƯU VỊ TRÍ (LIST)", Color3.fromRGB(85, 65, 145)
+				end
+			end)
+		end)
+
+		local killFarmBtn = createButton(frame, "KillFarmButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, topControlsY + 127), Color3.fromRGB(40, 43, 52), "[ ] Kill Farm", Enum.Font.GothamSemibold, 12)
+		killFarmBtn.MouseButton1Click:Connect(function()
+			if isUnloaded then return end
+			local nextState = not isKillFarm
+			killFarmBtn.Text = nextState and "[✓] Kill Farm" or "[ ] Kill Farm"
+			killFarmBtn.BackgroundColor3 = nextState and Color3.fromRGB(165, 65, 55) or Color3.fromRGB(40, 43, 52)
+			toggleKillFarm(nextState)
+		end)
+
+		createLabeledRow(frame, "OwnerTweenSpeedRow", topControlsY + 159, "Tween Speed", tostring(TWEEN_SPEED), "200", function(raw, box)
+			local n = tonumber(raw)
+			if n and n > 0 then TWEEN_SPEED = n; saveConfig() end
+			box.Text = tostring(TWEEN_SPEED)
+		end)
+		createLabeledRow(frame, "OwnerDodgeSpeedRow", topControlsY + 188, "Dodge Tween", tostring(DODGE_SPEED), "370", function(raw, box)
+			local n = tonumber(raw)
+			if n and n > 0 then DODGE_SPEED = n; saveConfig() end
+			box.Text = tostring(DODGE_SPEED)
+		end)
+		createLabeledRow(frame, "OwnerBaseYRow", topControlsY + 217, "Base Y", tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "", "vd: 1000", function(raw, box)
+			if raw == "" then customBaseY = nil; saveConfig(); box.Text = ""; return end
+			local n = tonumber(raw)
+			if n then customBaseY = n; autoBaseYEnabled = true; saveConfig(); callUiRefresh("autoBaseY") end
+			box.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
+		end)
+
+		local ownerAutoBaseYBtn = createButton(frame, "OwnerAutoBaseYButton", UDim2.new(1, -16, 0, 25), UDim2.fromOffset(8, topControlsY + 246), Color3.fromRGB(40, 43, 52), "", Enum.Font.GothamSemibold, 11)
+		bindToggleButton(ownerAutoBaseYBtn, "autoBaseY", function() return autoBaseYEnabled end, "[✓] Base Y (BẬT)", "[ ] Base Y (TẮT)", Color3.fromRGB(45, 130, 145), Color3.fromRGB(40, 43, 52))
+		ownerAutoBaseYBtn.MouseButton1Click:Connect(function() if not isUnloaded then setAutoBaseYState(not autoBaseYEnabled) end end)
+
+		local scanBtn = createButton(frame, "ScanToggleButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, topControlsY + 275), Color3.fromRGB(45, 130, 145), "", Enum.Font.GothamSemibold, 11)
+		bindToggleButton(scanBtn, "scan", function() return scanObstacleEnabled end, "[✓] Quét vật cản: BẬT", "[ ] Quét vật cản: TẮT", Color3.fromRGB(45, 130, 145), Color3.fromRGB(95, 55, 55))
+		scanBtn.MouseButton1Click:Connect(function() if not isUnloaded then setScanObstacleState(not scanObstacleEnabled) end end)
+
+		local listLbl = Instance.new("TextLabel")
+		listLbl.Size, listLbl.Position, listLbl.BackgroundTransparency = UDim2.new(1, -16, 0, 15), UDim2.fromOffset(8, topControlsY + 302), 1
+		listLbl.Text, listLbl.TextColor3 = "Danh sách vị trí đã lưu (chọn 1 vị trí):", Color3.fromRGB(165, 215, 255)
+		listLbl.Font, listLbl.TextSize, listLbl.TextXAlignment, listLbl.Parent = Enum.Font.GothamBold, 10, Enum.TextXAlignment.Left, frame
 
 		local listScroll = Instance.new("ScrollingFrame")
-		listScroll.Name, listScroll.Size, listScroll.Position = "SavedPosList", UDim2.new(1, -16, 0, 88), UDim2.fromOffset(8, contentY + 58)
-		listScroll.BackgroundColor3, listScroll.BorderSizePixel, listScroll.ScrollBarThickness = Color3.fromRGB(30, 33, 41), 0, 4
+		listScroll.Name, listScroll.Size, listScroll.Position = "SavedPointsScroll", UDim2.new(1, -16, 0, 68), UDim2.fromOffset(8, topControlsY + 318)
+		listScroll.BackgroundColor3, listScroll.BorderSizePixel, listScroll.ScrollBarThickness = Color3.fromRGB(22, 24, 30), 0, 4
 		listScroll.CanvasSize, listScroll.Parent = UDim2.fromOffset(0, 0), frame
-		Instance.new("UICorner", listScroll).CornerRadius = UDim.new(0, 6)
-		local listLayout = Instance.new("UIListLayout"); listLayout.Padding, listLayout.Parent = UDim.new(0, 3), listScroll
+		local sc = Instance.new("UICorner"); sc.CornerRadius = UDim.new(0, 6); sc.Parent = listScroll
 
-		local function refreshOwnerList()
+		registerUiRefresh("ownerList", function()
 			if isUnloaded or not listScroll or not listScroll.Parent then return end
 			for _, ch in ipairs(listScroll:GetChildren()) do if ch:IsA("TextButton") then ch:Destroy() end end
-			for idx, item in ipairs(savedPositionList) do
-				local sel = (idx == selectedListIndex)
-				local p = item.pos
-				local rowBtn = Instance.new("TextButton")
-				rowBtn.Size = UDim2.new(1, -6, 0, 20)
-				rowBtn.BackgroundColor3 = sel and Color3.fromRGB(55, 115, 175) or Color3.fromRGB(42, 46, 58)
-				rowBtn.Text = string.format("%s (%d, %d, %d)", item.label, math.round(p.X), math.round(p.Y), math.round(p.Z))
-				rowBtn.TextColor3, rowBtn.Font, rowBtn.TextSize = Color3.fromRGB(240, 244, 255), Enum.Font.GothamSemibold, 9
-				rowBtn.Parent = listScroll
-				Instance.new("UICorner", rowBtn).CornerRadius = UDim.new(0, 4)
-				rowBtn.MouseButton1Click:Connect(function()
+			local h, gap = 24, 3
+			for idx, entry in ipairs(savedPositionList) do
+				local sel = (selectedListIndex == idx)
+				local itemBtn = createButton(
+					listScroll, "PointItem_" .. idx, UDim2.new(1, -8, 0, h), UDim2.fromOffset(4, 3 + (idx - 1) * (h + gap)),
+					sel and Color3.fromRGB(45, 125, 185) or Color3.fromRGB(36, 39, 49),
+					string.format("%s#%d: (%d, %d, %d)", sel and "[✓] " or "", idx, math.round(entry.pos.X), math.round(entry.pos.Y), math.round(entry.pos.Z)),
+					Enum.Font.GothamSemibold, 10
+				)
+				itemBtn.TextXAlignment = Enum.TextXAlignment.Left
+				itemBtn.MouseButton1Click:Connect(function()
 					if isUnloaded then return end
-					selectedListIndex, customSetPoint = idx, item.pos
-					refreshOwnerList()
+					selectedListIndex, customSetPoint = idx, entry.pos
+					callUiRefresh("ownerList")
 				end)
 			end
-			listScroll.CanvasSize = UDim2.fromOffset(0, math.max(#savedPositionList * 23, 24))
-		end
-		registerUiRefresh("ownerList", refreshOwnerList)
-		refreshOwnerList()
-
-		local callSymBox = createLabeledRow(frame, "CallSymbolRow", contentY + 150, "Ký hiệu gọi", callSymbolInput, "vd: a hoặc all...", function(raw, box)
-			callSymbolInput = raw:gsub(":", ""); box.Text = callSymbolInput
+			listScroll.CanvasSize = UDim2.fromOffset(0, 6 + #savedPositionList * (h + gap))
 		end)
-		local callAltBtn = createButton(frame, "OwnerCallAltButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, contentY + 178), Color3.fromRGB(45, 145, 105), "Gọi Alt Tới Pos Chọn", Enum.Font.GothamBold, 10)
-		callAltBtn.MouseButton1Click:Connect(function()
-			if isUnloaded or not isOwner then return end
-			if not selectedListIndex or not savedPositionList[selectedListIndex] then setPointOnly() end
-			if selectedListIndex and savedPositionList[selectedListIndex] then
-				sendSelectedPointWithSymbol(selectedListIndex, callSymBox.Text)
-			end
+		callUiRefresh("ownerList")
+
+		local symbolCallBox = createLabeledRow(frame, "CallSymbolRow", topControlsY + 390, "Ký hiệu gọi", callSymbolInput, "nhập ký hiệu...", function(raw, box)
+			callSymbolInput = raw; box.Text = raw
 		end)
 
-		local nextY = populateAltControls(frame, contentY + 208, false)
-		createAntiAfkToggleButton(frame, "OwnerAntiAfkButton", UDim2.fromOffset(8, nextY + 2))
+		local callBtn = createButton(frame, "CallPointButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, topControlsY + 419), Color3.fromRGB(35, 145, 110), "GỌI VỊ TRÍ + KÝ HIỆU", Enum.Font.GothamBold, 11)
+		callBtn.MouseButton1Click:Connect(function()
+			if isUnloaded then return end
+			local rawSym = trimStr(symbolCallBox and symbolCallBox.Text or callSymbolInput)
+			callSymbolInput = rawSym
+			local chosen = selectedListIndex and savedPositionList[selectedListIndex]
+			if not chosen then return end
+			customSetPoint = chosen.pos
+			sendSelectedPointWithSymbol(selectedListIndex, rawSym)
+		end)
+
+		local deleteBtn = createButton(frame, "DeletePointButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, topControlsY + 449), Color3.fromRGB(145, 45, 55), "XÓA VỊ TRÍ ĐANG CHỌN", Enum.Font.GothamBold, 11)
+		deleteBtn.MouseButton1Click:Connect(function() if not isUnloaded then deleteSelectedPoint() end end)
 	else
-		local nextY = populateAltControls(frame, contentY, true)
-		createAntiAfkToggleButton(frame, "AltAntiAfkButton", UDim2.fromOffset(8, nextY + 2))
+		populateAltControls(frame, topControlsY, true)
+		callUiRefresh("altStatus")
 	end
 
-	local unloadBtn = createButton(frame, "UnloadButton", UDim2.new(1, -16, 0, 22), UDim2.new(0, 8, 1, -28), Color3.fromRGB(130, 40, 45), "UNLOAD", Enum.Font.GothamBold, 10)
-	unloadBtn.MouseButton1Click:Connect(function() unloadScript() end)
+	local bottomY = isOwner and 540 or 625
+	local updateBtn = createButton(frame, "UpdateButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, bottomY), Color3.fromRGB(35, 115, 165), "UPDATE", Enum.Font.GothamBold, 11)
+	updateBtn.TextColor3 = Color3.fromRGB(230, 245, 255)
+	updateBtn.MouseButton1Click:Connect(function() triggerAutoUpdate(updateBtn) end)
 
-	for k in pairs(uiRefreshLists) do callUiRefresh(k) end
-end
+	local unloadBtn = createButton(frame, "UnloadButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, bottomY + 25), Color3.fromRGB(120, 35, 45), "UNLOAD", Enum.Font.GothamBold, 11)
+	unloadBtn.TextColor3 = Color3.fromRGB(255, 230, 230)
+	unloadBtn.MouseButton1Click:Connect(unloadScript)
 
-local function buildMapBreakGui()
-	if mapBreakGui and mapBreakGui.Parent then pcall(function() mapBreakGui:Destroy() end); mapBreakGui = nil end
-	mbFrameRef = nil
+	if ownerNameBox and ownerNameBox.Parent then
+		ownerNameBox.Text = OwnerName
+	end
 
-	local playerGui = LocalPlayer:WaitForChild("PlayerGui")
-	local gui = Instance.new("ScreenGui")
-	gui.Name, gui.ResetOnSpawn, gui.ZIndexBehavior, gui.Parent = "MapBreakMergedGui", false, Enum.ZIndexBehavior.Sibling, playerGui
-	mapBreakGui = gui
-
-	local frame = Instance.new("Frame")
-	frame.Name, frame.Size, frame.Position = "MapBreakPanel", UDim2.fromOffset(238, 434), UDim2.fromOffset(mbGuiPos.x, mbGuiPos.y)
-	frame.BackgroundColor3, frame.BorderSizePixel = Color3.fromRGB(22, 25, 33), 0
-	frame.Active, frame.Draggable, frame.Parent = true, true, gui
-	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
-	mbFrameRef = frame
-
-	bindPersistentFramePosition(frame, function() return mbGuiPos end, function(posTbl)
-		mbGuiPos = sanitizePosTable(posTbl, DEFAULT_MB_GUI_POS)
-	end)
-
-	local titleBar = Instance.new("Frame")
-	titleBar.Size, titleBar.BackgroundColor3, titleBar.BorderSizePixel, titleBar.Parent = UDim2.new(1, 0, 0, 26), Color3.fromRGB(32, 37, 49), 0, frame
-	Instance.new("UICorner", titleBar).CornerRadius = UDim.new(0, 8)
-
-	local title = Instance.new("TextLabel")
-	title.Size, title.Position = UDim2.new(1, -10, 1, 0), UDim2.fromOffset(8, 0)
-	title.BackgroundTransparency, title.Text = 1, "MAP BREAK"
-	title.TextColor3, title.Font, title.TextSize = Color3.fromRGB(238, 242, 250), Enum.Font.GothamBold, 11
-	title.TextXAlignment, title.Parent = Enum.TextXAlignment.Left, titleBar
-
-	local modeBtn = createButton(frame, "MbModeBtn", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 32), Color3.fromRGB(45, 110, 165), "", Enum.Font.GothamBold, 10)
-	registerUiRefresh("mbRegionMode", function()
-		if isUnloaded or not modeBtn or not modeBtn.Parent then return end
-		if mbCfg.regionMode then
-			modeBtn.Text = "Chế độ: QUÉT VÙNG 2 GÓC"
-			modeBtn.BackgroundColor3 = Color3.fromRGB(40, 135, 195)
-		else
-			modeBtn.Text = "Chế độ: XOAY TÂM (ORBIT)"
-			modeBtn.BackgroundColor3 = Color3.fromRGB(65, 85, 125)
-		end
-	end)
-	modeBtn.MouseButton1Click:Connect(function()
-		if not isUnloaded then setMbRegionMode(not mbCfg.regionMode) end
-	end)
-
-	local pt1Btn = createButton(frame, "MbPt1Btn", UDim2.new(0.5, -10, 0, 22), UDim2.fromOffset(8, 60), Color3.fromRGB(45, 130, 105), "Đặt Vùng 1", Enum.Font.GothamBold, 10)
-	local pt2Btn = createButton(frame, "MbPt2Btn", UDim2.new(0.5, -10, 0, 22), UDim2.new(0.5, 2, 0, 60), Color3.fromRGB(50, 110, 175), "Đặt Vùng 2", Enum.Font.GothamBold, 10)
-	pt1Btn.MouseButton1Click:Connect(function() if not isUnloaded then setMbRegionPoint(1) end end)
-	pt2Btn.MouseButton1Click:Connect(function() if not isUnloaded then setMbRegionPoint(2) end end)
-
-	local clearPtBtn = createButton(frame, "MbClearPtBtn", UDim2.new(1, -16, 0, 20), UDim2.fromOffset(8, 85), Color3.fromRGB(115, 55, 60), "Xóa Vùng 1 & 2", Enum.Font.GothamBold, 9)
-	clearPtBtn.MouseButton1Click:Connect(function() if not isUnloaded then clearMbRegionPoints() end end)
-
-	local regInfoLbl = Instance.new("TextLabel")
-	regInfoLbl.Name, regInfoLbl.Size, regInfoLbl.Position = "MbRegionInfo", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 108)
-	regInfoLbl.BackgroundColor3, regInfoLbl.TextWrapped = Color3.fromRGB(30, 34, 44), true
-	regInfoLbl.TextColor3, regInfoLbl.Font, regInfoLbl.TextSize, regInfoLbl.Parent = Color3.fromRGB(190, 200, 220), Enum.Font.GothamSemibold, 9, frame
-	Instance.new("UICorner", regInfoLbl).CornerRadius = UDim.new(0, 5)
-
-	registerUiRefresh("mbRegionInfo", function()
-		if isUnloaded or not regInfoLbl or not regInfoLbl.Parent then return end
-		local p1Str = mbCfg.point1 and string.format("(%d,%d,%d)", math.round(mbCfg.point1.X), math.round(mbCfg.point1.Y), math.round(mbCfg.point1.Z)) or "Chưa đặt"
-		local p2Str = mbCfg.point2 and string.format("(%d,%d,%d)", math.round(mbCfg.point2.X), math.round(mbCfg.point2.Y), math.round(mbCfg.point2.Z)) or "Chưa đặt"
-		local dimStr = ""
-		if mbCfg.point1 and mbCfg.point2 then
-			local dx = math.round(math.abs(mbCfg.point1.X - mbCfg.point2.X))
-			local dz = math.round(math.abs(mbCfg.point1.Z - mbCfg.point2.Z))
-			dimStr = string.format(" | Rộng X:%d Sâu Z:%d", dx, dz)
-		end
-		regInfoLbl.Text = string.format("V1: %s | V2: %s%s", p1Str, p2Str, dimStr)
-	end)
-
-	local regSpdBox = createLabeledRow(frame, "MbRegSpdRow", 140, "Tốc độ Vùng", tostring(mbCfg.regionSpeed), "150", function(raw, box)
-		local n = tonumber(raw); if n and n > 0 then mbCfg.regionSpeed = n; saveMapBreakConfig() end; box.Text = tostring(mbCfg.regionSpeed)
-	end)
-	local regThickBox = createLabeledRow(frame, "MbRegThickRow", 166, "Bước quét (studs)", tostring(mbCfg.regionThickness), "14", function(raw, box)
-		local n = tonumber(raw); if n and n >= 1 then mbCfg.regionThickness = n; saveMapBreakConfig() end; box.Text = tostring(mbCfg.regionThickness)
-	end)
-	local regRepBox = createLabeledRow(frame, "MbRegRepRow", 192, "Số tầng quét", tostring(mbCfg.regionRepeatCount), "2", function(raw, box)
-		local n = tonumber(raw); if n and n >= 1 then mbCfg.regionRepeatCount = math.floor(n); saveMapBreakConfig() end; box.Text = tostring(mbCfg.regionRepeatCount)
-	end)
-
-	local dropBox = createLabeledRow(frame, "MbDropRow", 218, "Hạ chân (studs)", tostring(mbCfg.footDropStuds), "0", function(raw, box)
-		local n = tonumber(raw); if n and n >= 0 then mbCfg.footDropStuds = n; saveMapBreakConfig(); refreshMapBreakVisuals() end; box.Text = tostring(mbCfg.footDropStuds)
-	end)
-	local stepYBox = createLabeledRow(frame, "MbStepYRow", 244, "Nâng tầng Y", tostring(mbCfg.climbStepStuds), "10", function(raw, box)
-		local n = tonumber(raw); if n then mbCfg.climbStepStuds = n; saveMapBreakConfig() end; box.Text = tostring(mbCfg.climbStepStuds)
-	end)
-	local orbitSpdBox = createLabeledRow(frame, "MbOrbitSpdRow", 270, "Tốc độ Xoay", tostring(mbCfg.orbitSpeed), "140", function(raw, box)
-		local n = tonumber(raw); if n and n > 0 then mbCfg.orbitSpeed = n; saveMapBreakConfig() end; box.Text = tostring(mbCfg.orbitSpeed)
-	end)
-	local maxRadBox = createLabeledRow(frame, "MbMaxRadRow", 296, "Bán kính Xoay", tostring(mbCfg.maxRadius), "180", function(raw, box)
-		local n = tonumber(raw); if n and n >= 5 then mbCfg.maxRadius = n; saveMapBreakConfig(); refreshMapBreakVisuals() end; box.Text = tostring(mbCfg.maxRadius)
-	end)
-
-	local setCtrBtn = createButton(frame, "MbSetCenterBtn", UDim2.new(0.5, -10, 0, 22), UDim2.fromOffset(8, 324), Color3.fromRGB(55, 95, 145), "Đặt Tâm Xoay", Enum.Font.GothamBold, 9)
-	local runBtn = createButton(frame, "MbStartBtn", UDim2.new(0.5, -10, 0, 22), UDim2.new(0.5, 2, 0, 324), Color3.fromRGB(45, 165, 95), "BẮT ĐẦU", Enum.Font.GothamBold, 10)
-	setCtrBtn.MouseButton1Click:Connect(function() if not isUnloaded then setMbCenterFromFeet() end end)
-	runBtn.MouseButton1Click:Connect(function() if not isUnloaded then startMapBreak() end end)
-
-	local stopBtn = createButton(frame, "MbStopBtn", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 350), Color3.fromRGB(185, 45, 50), "STOP KHẨN CẤP", Enum.Font.GothamBold, 11)
-	stopBtn.MouseButton1Click:Connect(function() stopMapBreakEmergency() end)
-
-	local statusLbl = Instance.new("TextLabel")
-	statusLbl.Name, statusLbl.Size, statusLbl.Position = "MbStatusLbl", UDim2.new(1, -16, 0, 20), UDim2.fromOffset(8, 380)
-	statusLbl.BackgroundColor3, statusLbl.Text = Color3.fromRGB(30, 33, 42), "Trạng thái: Sẵn sàng"
-	statusLbl.TextColor3, statusLbl.Font, statusLbl.TextSize, statusLbl.Parent = Color3.fromRGB(185, 195, 215), Enum.Font.GothamBold, 9, frame
-	Instance.new("UICorner", statusLbl).CornerRadius = UDim.new(0, 5)
-
-	registerUiRefresh("mbStatus", function()
-		if isUnloaded or not statusLbl or not statusLbl.Parent then return end
-		if mbRunning then
-			statusLbl.Text = mbCfg.regionMode and "Trạng thái: Đang quét vùng..." or "Trạng thái: Đang xoay tâm..."
-			statusLbl.TextColor3 = Color3.fromRGB(120, 240, 170)
-		else
-			statusLbl.Text = "Trạng thái: Đã dừng / Sẵn sàng"
-			statusLbl.TextColor3 = Color3.fromRGB(190, 200, 220)
-		end
-	end)
-
-	registerUiRefresh("mbCenter", function()
-		if isUnloaded then return end
-		regSpdBox.Text = tostring(mbCfg.regionSpeed)
-		regThickBox.Text = tostring(mbCfg.regionThickness)
-		regRepBox.Text = tostring(mbCfg.regionRepeatCount)
-		dropBox.Text = tostring(mbCfg.footDropStuds)
-		stepYBox.Text = tostring(mbCfg.climbStepStuds)
-		orbitSpdBox.Text = tostring(mbCfg.orbitSpeed)
-		maxRadBox.Text = tostring(mbCfg.maxRadius)
-	end)
-
-	callUiRefresh("mbRegionMode")
-	callUiRefresh("mbRegionInfo")
-	callUiRefresh("mbStatus")
-	callUiRefresh("mbCenter")
+	for _, k in ipairs({ "action", "reset97", "zeroR", "pressR97", "pressRZero", "autoBaseY", "altFreeze", "scan", "altLeaderBtn" }) do callUiRefresh(k) end
 end
 
 rebuildAllGuis = function()
 	if isUnloaded then return end
-	buildMainGui()
+	stopKillFarm(true)
+	stopMapBreakEmergency()
+	cancelActiveMove()
+	stopFreeze()
+	table.clear(uiRefreshLists)
+	buildSkyPlatformGui()
 	buildMapBreakGui()
-	refreshMapBreakVisuals()
-end
-
-if isAntiAfkEnabled then
-	startAntiAfkLoop()
+	if role == "alt" then
+		attachHp97Watcher(LocalPlayer.Character)
+		attachZeroHpRWatcher(LocalPlayer.Character)
+	end
 end
 
 rebuildAllGuis()

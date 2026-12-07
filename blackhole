@@ -9,6 +9,10 @@ local OWNER_SETTINGS_FILE = "SkyPlatform_OwnerConfig.json"
 local MAPBREAK_CONFIG_FILE = "MapBreakTool_Config.json"
 local CALL_PREFIX = "__SP_CALL__:"
 local FIXED_FALLBACK_POS = Vector3.new(0, 1000, 0)
+local ANTI_AFK_INTERVAL_SEC = 600 -- 10 phút
+
+local DEFAULT_MAIN_GUI_POS = { x = 18, y = 120 }
+local DEFAULT_MB_GUI_POS = { x = 254, y = 120 }
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -36,6 +40,20 @@ end
 local function canWriteFile() return typeof(writefile) == "function" end
 local function canReadFile() return typeof(readfile) == "function" and typeof(isfile) == "function" end
 
+local function sanitizePosTable(t, fallback)
+	local fbX = tonumber(fallback and fallback.x) or 18
+	local fbY = tonumber(fallback and fallback.y) or 120
+	if typeof(t) ~= "table" then
+		return { x = fbX, y = fbY }
+	end
+	local x = tonumber(t.x)
+	local y = tonumber(t.y)
+	if not x or not y or x ~= x or y ~= y then
+		return { x = fbX, y = fbY }
+	end
+	return { x = math.round(x), y = math.round(y) }
+end
+
 local memorySpeedConfig = {
 	ownerName = nil,
 	tweenSpeed = 200, dodgeSpeed = 370,
@@ -43,7 +61,9 @@ local memorySpeedConfig = {
 	altIsLeaderButtonEnabled = false,
 	delayR97 = 6, delayGo97 = 1.5, delayRZero = 6, delayGoZero = 1.5,
 	autoPressR97Enabled = false, autoPressRZeroEnabled = false,
-	altFreezeEnabled = true, whitelist = {},
+	altFreezeEnabled = true, antiAfkEnabled = false, whitelist = {},
+	mainGuiPos = sanitizePosTable(DEFAULT_MAIN_GUI_POS, DEFAULT_MAIN_GUI_POS),
+	mbGuiPos = sanitizePosTable(DEFAULT_MB_GUI_POS, DEFAULT_MB_GUI_POS),
 }
 
 local function readSavedOwnerName()
@@ -89,6 +109,9 @@ local delayRZero, delayGoZero = DEFAULT_DELAY_R_ZERO, DEFAULT_DELAY_GO_ZERO
 local autoPressR97Enabled, autoPressRZeroEnabled = false, false
 local altFreezeEnabled = true
 local altIsLeaderButtonEnabled = false
+local isAntiAfkEnabled = false
+local mainGuiPos = sanitizePosTable(DEFAULT_MAIN_GUI_POS, DEFAULT_MAIN_GUI_POS)
+local mbGuiPos = sanitizePosTable(DEFAULT_MB_GUI_POS, DEFAULT_MB_GUI_POS)
 
 local LOW_HP_THRESHOLD = 99
 local LOW_HP_POLL_INTERVAL = 0.25
@@ -105,7 +128,8 @@ local freezeRenderConn, freezeHeartConn, frozenCFrame = nil, nil, nil
 local hpWatchConn, hp97PollThread, zeroHpWatchConn, zeroHpDiedConn = nil, nil, nil, nil
 local killFarmThread, respawnMovePending = nil, false
 local manualResetBusy, lowResetBusy, zeroHpPressBusy, pendingLowResetDelayForZeroHp = false, false, false, false
-local moveToken, low97FlowToken, zeroHpFlowToken = 0, 0, 0
+local moveToken, low97FlowToken, zeroHpFlowToken, antiAfkToken = 0, 0, 0, 0
+local antiAfkThread = nil
 local cachedRayParams, cachedRayChar = nil, nil
 
 local connections = {}
@@ -118,7 +142,8 @@ local altSymbol, customSetPoint, matchedCallSymbol, matchedCallIndex = "", nil, 
 local savedPositionList, selectedListIndex, callSymbolInput, savedOriginCFrame = {}, nil, "", nil
 local commandWhitelist = {}
 local uiRefreshLists = {}
-local activeGui, mapBreakGui, triggerAutoUpdate, attachHp97Watcher, attachZeroHpRWatcher, rebuildAllGuis = nil, nil, nil, nil, nil, nil
+local activeGui, mapBreakGui, mainFrameRef, mbFrameRef = nil, nil, nil, nil
+local triggerAutoUpdate, attachHp97Watcher, attachZeroHpRWatcher, rebuildAllGuis = nil, nil, nil, nil
 
 local function registerUiRefresh(key, fn)
 	if not uiRefreshLists[key] then uiRefreshLists[key] = {} end
@@ -241,8 +266,23 @@ local function resolvePlayerByShortName(query)
 end
 
 -- ==========================================
--- LƯU & ĐỌC DỮ LIỆU SKY PLATFORM
+-- LƯU & ĐỌC DỮ LIỆU SKY PLATFORM + VỊ TRÍ GUI
 -- ==========================================
+local function captureCurrentGuiPositions()
+	if mainFrameRef and mainFrameRef.Parent then
+		mainGuiPos = {
+			x = math.round(mainFrameRef.Position.X.Offset + mainFrameRef.Position.X.Scale * workspace.CurrentCamera.ViewportSize.X),
+			y = math.round(mainFrameRef.Position.Y.Offset + mainFrameRef.Position.Y.Scale * workspace.CurrentCamera.ViewportSize.Y),
+		}
+	end
+	if mbFrameRef and mbFrameRef.Parent then
+		mbGuiPos = {
+			x = math.round(mbFrameRef.Position.X.Offset + mbFrameRef.Position.X.Scale * workspace.CurrentCamera.ViewportSize.X),
+			y = math.round(mbFrameRef.Position.Y.Offset + mbFrameRef.Position.Y.Scale * workspace.CurrentCamera.ViewportSize.Y),
+		}
+	end
+end
+
 local function reindexSavedPoints()
 	for i, item in ipairs(savedPositionList) do item.label = "Pos #" .. i end
 	if #savedPositionList == 0 then
@@ -302,8 +342,12 @@ local function syncConfigVars(fromMemory)
 		delayRZero, delayGoZero = memorySpeedConfig.delayRZero, memorySpeedConfig.delayGoZero
 		autoPressR97Enabled, autoPressRZeroEnabled = memorySpeedConfig.autoPressR97Enabled, memorySpeedConfig.autoPressRZeroEnabled
 		altFreezeEnabled = memorySpeedConfig.altFreezeEnabled
+		isAntiAfkEnabled = memorySpeedConfig.antiAfkEnabled == true
 		commandWhitelist = table.clone(memorySpeedConfig.whitelist or {})
+		mainGuiPos = sanitizePosTable(memorySpeedConfig.mainGuiPos, DEFAULT_MAIN_GUI_POS)
+		mbGuiPos = sanitizePosTable(memorySpeedConfig.mbGuiPos, DEFAULT_MB_GUI_POS)
 	else
+		captureCurrentGuiPositions()
 		memorySpeedConfig.ownerName = OwnerName
 		memorySpeedConfig.tweenSpeed, memorySpeedConfig.dodgeSpeed = TWEEN_SPEED, DODGE_SPEED
 		memorySpeedConfig.autoBaseY, memorySpeedConfig.baseY = autoBaseYEnabled, customBaseY
@@ -314,7 +358,10 @@ local function syncConfigVars(fromMemory)
 		memorySpeedConfig.delayRZero, memorySpeedConfig.delayGoZero = delayRZero, delayGoZero
 		memorySpeedConfig.autoPressR97Enabled, memorySpeedConfig.autoPressRZeroEnabled = autoPressR97Enabled, autoPressRZeroEnabled
 		memorySpeedConfig.altFreezeEnabled = altFreezeEnabled
+		memorySpeedConfig.antiAfkEnabled = isAntiAfkEnabled
 		memorySpeedConfig.whitelist = table.clone(commandWhitelist)
+		memorySpeedConfig.mainGuiPos = sanitizePosTable(mainGuiPos, DEFAULT_MAIN_GUI_POS)
+		memorySpeedConfig.mbGuiPos = sanitizePosTable(mbGuiPos, DEFAULT_MB_GUI_POS)
 	end
 end
 
@@ -346,6 +393,13 @@ local function loadSavedConfig()
 					if typeof(d.autoPressR97Enabled) == "boolean" then autoPressR97Enabled = d.autoPressR97Enabled end
 					if typeof(d.autoPressRZeroEnabled) == "boolean" then autoPressRZeroEnabled = d.autoPressRZeroEnabled end
 					if typeof(d.altFreezeEnabled) == "boolean" then altFreezeEnabled = d.altFreezeEnabled end
+					if typeof(d.antiAfkEnabled) == "boolean" then isAntiAfkEnabled = d.antiAfkEnabled end
+					if typeof(d.mainGuiPos) == "table" then
+						mainGuiPos = sanitizePosTable(d.mainGuiPos, DEFAULT_MAIN_GUI_POS)
+					end
+					if typeof(d.mbGuiPos) == "table" then
+						mbGuiPos = sanitizePosTable(d.mbGuiPos, DEFAULT_MB_GUI_POS)
+					end
 					if typeof(d.whitelist) == "table" then
 						commandWhitelist = {}
 						for _, v in ipairs(d.whitelist) do
@@ -375,6 +429,9 @@ local function saveConfig()
 		delayRZero = delayRZero, delayGoZero = delayGoZero,
 		autoPressR97Enabled = autoPressR97Enabled, autoPressRZeroEnabled = autoPressRZeroEnabled,
 		altFreezeEnabled = altFreezeEnabled,
+		antiAfkEnabled = isAntiAfkEnabled,
+		mainGuiPos = sanitizePosTable(mainGuiPos, DEFAULT_MAIN_GUI_POS),
+		mbGuiPos = sanitizePosTable(mbGuiPos, DEFAULT_MB_GUI_POS),
 		whitelist = table.clone(commandWhitelist),
 	}
 	local encoded = HttpService:JSONEncode(payload)
@@ -941,24 +998,68 @@ local function stopAltFlows()
 end
 
 -- ==========================================
--- RESET & ẤN R (CHỈ ALT)
+-- RESET, ẤN R (CHỈ ALT) & ANTI AFK (MỖI 10P ẤN M)
 -- ==========================================
-local function pressKeyR()
+local function pressVirtualKey(keyCode, vkHex)
 	if isUnloaded then return end
 	pcall(function()
 		if typeof(keypress) == "function" and typeof(keyrelease) == "function" then
-			keypress(0x52); task.wait(0.08); keyrelease(0x52)
+			keypress(vkHex); task.wait(0.08); keyrelease(vkHex)
 		elseif typeof(keytap) == "function" then
-			keytap(0x52)
+			keytap(vkHex)
 		end
 	end)
 	pcall(function()
 		if VirtualInputManager then
-			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.R, false, game)
+			VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
 			task.wait(0.08)
-			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.R, false, game)
+			VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
 		end
 	end)
+end
+
+local function pressKeyR()
+	pressVirtualKey(Enum.KeyCode.R, 0x52)
+end
+
+local function pressKeyM()
+	pressVirtualKey(Enum.KeyCode.M, 0x4D)
+end
+
+local function stopAntiAfkLoop()
+	antiAfkToken += 1
+	antiAfkThread = nil
+end
+
+local function startAntiAfkLoop()
+	stopAntiAfkLoop()
+	if isUnloaded or not isAntiAfkEnabled then return end
+	local myToken = antiAfkToken
+	antiAfkThread = task.spawn(function()
+		while not isUnloaded and isAntiAfkEnabled and antiAfkToken == myToken do
+			local elapsed = 0
+			while elapsed < ANTI_AFK_INTERVAL_SEC do
+				if isUnloaded or not isAntiAfkEnabled or antiAfkToken ~= myToken then return end
+				local step = math.min(1, ANTI_AFK_INTERVAL_SEC - elapsed)
+				elapsed += task.wait(step)
+			end
+			if isUnloaded or not isAntiAfkEnabled or antiAfkToken ~= myToken then return end
+			pressKeyM()
+		end
+		if antiAfkToken == myToken then antiAfkThread = nil end
+	end)
+end
+
+local function setAntiAfkEnabled(enabled)
+	if isUnloaded then return end
+	isAntiAfkEnabled = enabled and true or false
+	if isAntiAfkEnabled then
+		startAntiAfkLoop()
+	else
+		stopAntiAfkLoop()
+	end
+	saveConfig()
+	callUiRefresh("antiAfk")
 end
 
 local function waitForRespawnAndGoUp(myFlowToken, goDelay, mode)
@@ -2033,10 +2134,12 @@ end))
 
 local function unloadScript()
 	if isUnloaded then return end
+	saveConfig()
 	isUnloaded = true
-	isActive, isAutoReset97, isAutoPressROnZeroHp, isKillFarm = false, false, false, false
+	isActive, isAutoReset97, isAutoPressROnZeroHp, isKillFarm, isAntiAfkEnabled = false, false, false, false, false
 	killFarmThread, manualResetBusy, lowResetBusy, zeroHpPressBusy, pendingLowResetDelayForZeroHp, respawnMovePending = nil, false, false, false, false, false
 	low97FlowToken += 1; zeroHpFlowToken += 1
+	stopAntiAfkLoop()
 	cachedRayParams, cachedRayChar = nil, nil
 
 	stopMapBreakEmergency()
@@ -2049,9 +2152,9 @@ local function unloadScript()
 	table.clear(connections)
 
 	if activeGui and activeGui.Parent then pcall(function() activeGui:Destroy() end) end
-	activeGui = nil
+	activeGui, mainFrameRef = nil, nil
 	if mapBreakGui and mapBreakGui.Parent then pcall(function() mapBreakGui:Destroy() end) end
-	mapBreakGui = nil
+	mapBreakGui, mbFrameRef = nil, nil
 
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
 	for _, gName in ipairs({ "SkyPlatformControlGui", "MapBreakMergedGui" }) do
@@ -2100,8 +2203,34 @@ triggerAutoUpdate = function(updateBtn)
 end
 
 -- ==========================================
--- GUI (SKY PLATFORM + MAP BREAK)
+-- GUI (SKY PLATFORM + MAP BREAK + LƯU VỊ TRÍ GUI)
 -- ==========================================
+local function bindPersistentFramePosition(frameObj, posRefGetter, posRefSetter)
+	if not frameObj then return end
+	local cur = sanitizePosTable(posRefGetter(), DEFAULT_MAIN_GUI_POS)
+	frameObj.Position = UDim2.fromOffset(cur.x, cur.y)
+
+	local lastSavedX, lastSavedY = cur.x, cur.y
+	local function syncPosNow()
+		if isUnloaded or not frameObj or not frameObj.Parent then return end
+		local xVal = math.round(frameObj.Position.X.Offset)
+		local yVal = math.round(frameObj.Position.Y.Offset)
+		if xVal == lastSavedX and yVal == lastSavedY then return end
+		lastSavedX, lastSavedY = xVal, yVal
+		posRefSetter({ x = xVal, y = yVal })
+		saveConfig()
+	end
+
+	frameObj:GetPropertyChangedSignal("Position"):Connect(function()
+		if isUnloaded then return end
+		task.defer(function()
+			if not isUnloaded and frameObj and frameObj.Parent then
+				syncPosNow()
+			end
+		end)
+	end)
+end
+
 local function createButton(parent, name, size, pos, bgColor, text, font, textSize)
 	local btn = Instance.new("TextButton")
 	btn.Name, btn.Size, btn.Position = name, size, pos
@@ -2271,6 +2400,7 @@ end
 
 local function buildMainGui()
 	if activeGui and activeGui.Parent then pcall(function() activeGui:Destroy() end); activeGui = nil end
+	mainFrameRef = nil
 	table.clear(uiRefreshLists)
 
 	local playerGui = LocalPlayer:WaitForChild("PlayerGui")
@@ -2278,12 +2408,17 @@ local function buildMainGui()
 	gui.Name, gui.ResetOnSpawn, gui.ZIndexBehavior, gui.Parent = "SkyPlatformControlGui", false, Enum.ZIndexBehavior.Sibling, playerGui
 	activeGui = gui
 
-	local panelHeight = isOwner and 460 or 544
+	local panelHeight = isOwner and 486 or 570
 	local frame = Instance.new("Frame")
-	frame.Name, frame.Size, frame.Position = "ControlPanel", UDim2.fromOffset(224, panelHeight), UDim2.fromOffset(18, 120)
+	frame.Name, frame.Size, frame.Position = "ControlPanel", UDim2.fromOffset(224, panelHeight), UDim2.fromOffset(mainGuiPos.x, mainGuiPos.y)
 	frame.BackgroundColor3, frame.BorderSizePixel = Color3.fromRGB(24, 26, 32), 0
 	frame.Active, frame.Draggable, frame.Parent = true, true, gui
 	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+	mainFrameRef = frame
+
+	bindPersistentFramePosition(frame, function() return mainGuiPos end, function(posTbl)
+		mainGuiPos = sanitizePosTable(posTbl, DEFAULT_MAIN_GUI_POS)
+	end)
 
 	local titleBar = Instance.new("Frame")
 	titleBar.Size, titleBar.BackgroundColor3, titleBar.BorderSizePixel, titleBar.Parent = UDim2.new(1, 0, 0, 26), Color3.fromRGB(34, 37, 46), 0, frame
@@ -2366,6 +2501,12 @@ local function buildMainGui()
 		populateAltControls(frame, contentY, true)
 	end
 
+	local antiAfkBtn = createButton(frame, "AntiAfkButton", UDim2.new(1, -16, 0, 22), UDim2.new(0, 8, 1, -80), Color3.fromRGB(50, 56, 70), "", Enum.Font.GothamBold, 10)
+	bindToggleButton(antiAfkBtn, "antiAfk", function() return isAntiAfkEnabled end, "[✓] Anti AFK (10p -> M): BẬT", "[ ] Anti AFK (10p -> M): TẮT", Color3.fromRGB(45, 145, 105), Color3.fromRGB(50, 56, 70))
+	antiAfkBtn.MouseButton1Click:Connect(function()
+		if not isUnloaded then setAntiAfkEnabled(not isAntiAfkEnabled) end
+	end)
+
 	local updateBtn = createButton(frame, "UpdateButton", UDim2.new(1, -16, 0, 22), UDim2.new(0, 8, 1, -54), Color3.fromRGB(35, 115, 165), "UPDATE", Enum.Font.GothamBold, 10)
 	local unloadBtn = createButton(frame, "UnloadButton", UDim2.new(1, -16, 0, 22), UDim2.new(0, 8, 1, -28), Color3.fromRGB(130, 40, 45), "UNLOAD", Enum.Font.GothamBold, 10)
 	updateBtn.MouseButton1Click:Connect(function() if not isUnloaded then triggerAutoUpdate(updateBtn) end end)
@@ -2376,6 +2517,7 @@ end
 
 local function buildMapBreakGui()
 	if mapBreakGui and mapBreakGui.Parent then pcall(function() mapBreakGui:Destroy() end); mapBreakGui = nil end
+	mbFrameRef = nil
 
 	local playerGui = LocalPlayer:WaitForChild("PlayerGui")
 	local gui = Instance.new("ScreenGui")
@@ -2383,10 +2525,15 @@ local function buildMapBreakGui()
 	mapBreakGui = gui
 
 	local frame = Instance.new("Frame")
-	frame.Name, frame.Size, frame.Position = "MapBreakPanel", UDim2.fromOffset(238, 434), UDim2.fromOffset(254, 120)
+	frame.Name, frame.Size, frame.Position = "MapBreakPanel", UDim2.fromOffset(238, 434), UDim2.fromOffset(mbGuiPos.x, mbGuiPos.y)
 	frame.BackgroundColor3, frame.BorderSizePixel = Color3.fromRGB(22, 25, 33), 0
 	frame.Active, frame.Draggable, frame.Parent = true, true, gui
 	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+	mbFrameRef = frame
+
+	bindPersistentFramePosition(frame, function() return mbGuiPos end, function(posTbl)
+		mbGuiPos = sanitizePosTable(posTbl, DEFAULT_MB_GUI_POS)
+	end)
 
 	local titleBar = Instance.new("Frame")
 	titleBar.Size, titleBar.BackgroundColor3, titleBar.BorderSizePixel, titleBar.Parent = UDim2.new(1, 0, 0, 26), Color3.fromRGB(32, 37, 49), 0, frame
@@ -2510,6 +2657,10 @@ rebuildAllGuis = function()
 	buildMainGui()
 	buildMapBreakGui()
 	refreshMapBreakVisuals()
+end
+
+if isAntiAfkEnabled then
+	startAntiAfkLoop()
 end
 
 rebuildAllGuis()

@@ -466,11 +466,10 @@ end
 
 loadSavedConfig()
 
-local function applyOwnerNameChange(newName)
-	local cleaned = unwrapBraces(newName)
+local function applyOwnerNameChangeFromGui(newName)
+	local cleaned = trimStr(unwrapBraces(newName))
 	if cleaned == "" then return false end
-	local matchedPlr = resolvePlayerByShortName(cleaned)
-	OwnerName = matchedPlr and matchedPlr.Name or cleaned
+	OwnerName = cleaned
 	memorySpeedConfig.ownerName = OwnerName
 	isOwner = isLocalPlayerOwner()
 	role = isOwner and "owner" or "alt"
@@ -489,7 +488,7 @@ local ANTI_TAG_MAP = {
 	basey = "base_y", toggle_scan = "toggle scan", ena_lowreset = "ena lowreset",
 	lowreset = "low_reset", cmd_ta = "cmd ta", cmd_tv = "cmd tv",
 	whitelistadd = "wl add", whitelistdel = "wl del", whitelist = "wl list",
-	setown = "set_own", reset = "re_set", platform = "plat_form", antiafk = "anti_afk",
+	reset = "re_set", platform = "plat_form", antiafk = "anti_afk",
 }
 
 local function antiTagText(text)
@@ -1370,7 +1369,7 @@ local function setScanObstacleState(enabled)
 end
 
 -- ==========================================
--- GỌI VỊ TRÍ & LỆNH CHAT ($setown={...} MỌI TK ĐỀU DÙNG ĐƯỢC)
+-- GỌI VỊ TRÍ & LỆNH CHAT (CHỈ ĐIỀU KHIỂN ALT)
 -- ==========================================
 local function parseCallMessage(msg)
 	if typeof(msg) ~= "string" then return nil end
@@ -1381,16 +1380,6 @@ local function parseCallMessage(msg)
 	local nx, ny, nz = tonumber(xStr), tonumber(yStr), tonumber(zStr)
 	if not nx or not ny or not nz then return nil end
 	return { slotIndex = tonumber(slotStr) or 0, symbol = symStr or "", pos = Vector3.new(nx, ny, nz) }
-end
-
-local function extractSetOwnTarget(rawMsg)
-	if typeof(rawMsg) ~= "string" then return nil end
-	local msg = trimStr(rawMsg)
-	local arg = msg:match("^%$setown%s*=%s*(.+)$") or msg:match("^%$setown%s*:?%s*(.+)$")
-	if not arg then return nil end
-	local cleaned = unwrapBraces(arg)
-	if cleaned == "" then return nil end
-	return cleaned
 end
 
 local function sendSelectedPointWithSymbol(slotIdx, symText)
@@ -1406,11 +1395,11 @@ local function announceCommands(isEN)
 	local lines = isEN and {
 		"Commands: re, stop, tspeed:{num}, dspeed:{num}, autobase_y, basey:{num}, toggle_scan, tfreeze, antiafk",
 		"More: r97:{s}, go97:{s}, r0:{s}, go0:{s}, tr97, tr0, ena_lowreset, go, upd, cmd_ta, cmd_tv",
-		"Whitelist & Owner: whitelistadd:{name}, whitelistdel:{name}, whitelist, $setown={name}",
+		"Whitelist: whitelistadd:{name}, whitelistdel:{name}, whitelist",
 	} or {
 		"Lenh: re, stop, tspeed:{so}, dspeed:{so}, autobase_y, basey:{so}, toggle_scan, tfreeze, antiafk",
 		"Them: r97:{s}, go97:{s}, r0:{s}, go0:{s}, tr97, tr0, ena_lowreset, go, upd, cmd_ta, cmd_tv",
-		"Whitelist & Owner: whitelistadd:{ten}, whitelistdel:{ten}, whitelist, $setown={ten}",
+		"Whitelist: whitelistadd:{ten}, whitelistdel:{ten}, whitelist",
 	}
 	task.spawn(function()
 		for _, line in ipairs(lines) do
@@ -1549,54 +1538,6 @@ local function handleAuthorizedChatCommand(rawMsg, senderName)
 	end
 end
 
-local lastSetOwnCmd = ""
-local lastSetOwnClock = 0
-
-local function processAnyChatMessage(rawMsg)
-	if isUnloaded or typeof(rawMsg) ~= "string" then return false end
-	local setOwnTarget = extractSetOwnTarget(rawMsg)
-	if not setOwnTarget then return false end
-
-	local now = os.clock()
-	local sig = normStr(setOwnTarget)
-	if sig == lastSetOwnCmd and (now - lastSetOwnClock) < 0.25 then
-		return true
-	end
-	lastSetOwnCmd = sig
-	lastSetOwnClock = now
-
-	stopKillFarm(true)
-	cancelActiveMove()
-	stopFreeze()
-	applyOwnerNameChange(setOwnTarget)
-	return true
-end
-
-local function bindChatBoxListeners()
-	local function hookBox(obj)
-		if not obj or not obj:IsA("TextBox") then return end
-		trackConn(obj.FocusLost:Connect(function(enterPressed)
-			if isUnloaded or not enterPressed then return end
-			processAnyChatMessage(obj.Text)
-		end))
-	end
-
-	for _, desc in ipairs(game:GetDescendants()) do
-		if desc:IsA("TextBox") and (string.find(string.lower(desc.Name), "chat", 1, true) or string.find(string.lower(desc:GetFullName()), "chat", 1, true)) then
-			hookBox(desc)
-		end
-	end
-
-	trackConn(game.DescendantAdded:Connect(function(desc)
-		if isUnloaded or not desc:IsA("TextBox") then return end
-		if string.find(string.lower(desc.Name), "chat", 1, true) or string.find(string.lower(desc:GetFullName()), "chat", 1, true) then
-			hookBox(desc)
-		end
-	end))
-end
-
-bindChatBoxListeners()
-
 local function isAuthorizedCommander(plr, fallbackName)
 	if plr then return isWhitelistedPlayer(plr) end
 	if fallbackName then
@@ -1611,16 +1552,13 @@ end
 
 trackConn(LocalPlayer.Chatted:Connect(function(message)
 	if isUnloaded or typeof(message) ~= "string" then return end
-	if processAnyChatMessage(message) then return end
 	if role == "alt" and isWhitelistedPlayer(LocalPlayer) then
 		handleAuthorizedChatCommand(message, LocalPlayer.Name)
 	end
 end))
 
 trackConn(TextChatService.MessageReceived:Connect(function(m)
-	if isUnloaded or typeof(m.Text) ~= "string" then return end
-	if processAnyChatMessage(m.Text) then return end
-	if role ~= "alt" then return end
+	if isUnloaded or typeof(m.Text) ~= "string" or role ~= "alt" then return end
 	local sName = m.TextSource and m.TextSource.Name or nil
 	local sender = m.TextSource and Players:GetPlayerByUserId(m.TextSource.UserId)
 	if isAuthorizedCommander(sender, sName) then
@@ -1629,9 +1567,8 @@ trackConn(TextChatService.MessageReceived:Connect(function(m)
 end))
 
 trackConn(Players.PlayerChatted:Connect(function(_, sender, message)
-	if isUnloaded or typeof(message) ~= "string" then return end
-	if processAnyChatMessage(message) then return end
-	if role == "alt" and isAuthorizedCommander(sender, sender and sender.Name) then
+	if isUnloaded or typeof(message) ~= "string" or role ~= "alt" then return end
+	if isAuthorizedCommander(sender, sender and sender.Name) then
 		handleAuthorizedChatCommand(message, sender and sender.Name)
 	end
 end))
@@ -2473,7 +2410,7 @@ local function buildMainGui()
 			box.Text = OwnerName
 			return
 		end
-		applyOwnerNameChange(raw)
+		applyOwnerNameChangeFromGui(raw)
 	end)
 
 	local contentY = 58

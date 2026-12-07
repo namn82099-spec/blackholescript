@@ -1,5 +1,5 @@
 -- ==========================================
--- SKY PLATFORM + MAP BREAK (FIXED REGISTER LIMIT + ANTI AFK)
+-- SKY PLATFORM + MAP BREAK (ANTI AFK ON ALT & OWNER)
 -- ==========================================
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -1486,7 +1486,7 @@ local function buildMain()
 
 	local showAlt = st.isOwner and st.manualAltPanel
 	local fr = Instance.new("Frame")
-	fr.Name, fr.Size = "ControlPanel", UDim2.fromOffset(236, showAlt and 1090 or (st.isOwner and 696 or 516))
+	fr.Name, fr.Size = "ControlPanel", UDim2.fromOffset(236, showAlt and 1118 or (st.isOwner and 724 or 544))
 	fr.BackgroundColor3, fr.BorderSizePixel, fr.Active, fr.Draggable, fr.Parent = Color3.fromRGB(24, 26, 32), 0, true, true, gui
 	Instance.new("UICorner", fr).CornerRadius = UDim.new(0, 8)
 	st.mainFrame = fr

@@ -2,7 +2,6 @@
 -- SKY PLATFORM + MAP BREAK (STANDALONE)
 -- ==========================================
 local DEFAULT_OWNER_NAME = "baconmaster_kk"
-local SCRIPT_RAW_URL = "https://raw.githubusercontent.com/namn82099-spec/blackholescript/refs/heads/main/blackhole"
 local SETTINGS_FILE = "SkyPlatform_SpeedConfig.json"
 local OWNER_PLAT_FILE = "SkyPlatform_SavedPoints.json"
 local OWNER_SETTINGS_FILE = "SkyPlatform_OwnerConfig.json"
@@ -84,20 +83,7 @@ local function readJsonFileSafe(fname)
 	return nil
 end
 
-local function readSavedOwnerName()
-	if typeof(memorySpeedConfig.ownerName) == "string" and trimStr(memorySpeedConfig.ownerName) ~= "" then
-		return trimStr(memorySpeedConfig.ownerName)
-	end
-	for _, fname in ipairs({ getAccountConfigFile(), OWNER_SETTINGS_FILE, SETTINGS_FILE }) do
-		local d = readJsonFileSafe(fname)
-		if d and typeof(d.ownerName) == "string" and trimStr(d.ownerName) ~= "" then
-			return trimStr(d.ownerName)
-		end
-	end
-	return DEFAULT_OWNER_NAME
-end
-
-local OwnerName = readSavedOwnerName()
+local OwnerName = DEFAULT_OWNER_NAME
 
 local function isLocalPlayerOwner()
 	local target = normStr(OwnerName)
@@ -133,7 +119,7 @@ local STEP_STUDS, DODGE_HORIZONTAL_STUDS, OVERHEAD_SCAN_STUDS = 22, 220, 110
 local GROUND_SAFE_LIFT_STUDS, MAX_DODGE_RETRIES = 25, 3
 local SCAN_INTERVAL, CLIMB_EXTRA_STUDS, M1_SPAM_INTERVAL = 1 / 200, 100, 0.08
 
-local isUnloaded, isUpdating, isActive, isButtonMode = false, false, false, false
+local isUnloaded, isActive, isButtonMode = false, false, false
 local isAutoReset97, isAutoPressROnZeroHp, isKillFarm = false, false, false
 local autoBaseYEnabled, customBaseY, scanObstacleEnabled = false, nil, true
 local activeTween, activeMoveSequence = nil, false
@@ -156,7 +142,7 @@ local savedPositionList, selectedListIndex, callSymbolInput, savedOriginCFrame =
 local commandWhitelist = {}
 local uiRefreshLists = {}
 local activeGui, mapBreakGui, mainFrameRef, mbFrameRef = nil, nil, nil, nil
-local triggerAutoUpdate, attachHp97Watcher, attachZeroHpRWatcher, rebuildAllGuis = nil, nil, nil, nil
+local attachHp97Watcher, attachZeroHpRWatcher, rebuildAllGuis = nil, nil, nil
 
 local function registerUiRefresh(key, fn)
 	if not uiRefreshLists[key] then uiRefreshLists[key] = {} end
@@ -343,9 +329,7 @@ loadOwnerPointsFromFile()
 
 local function syncConfigVars(fromMemory)
 	if fromMemory then
-		if typeof(memorySpeedConfig.ownerName) == "string" and trimStr(memorySpeedConfig.ownerName) ~= "" then
-			OwnerName = trimStr(memorySpeedConfig.ownerName)
-		end
+		OwnerName = DEFAULT_OWNER_NAME
 		TWEEN_SPEED = memorySpeedConfig.tweenSpeed
 		DODGE_SPEED = memorySpeedConfig.dodgeSpeed
 		autoBaseYEnabled = memorySpeedConfig.autoBaseY
@@ -380,11 +364,8 @@ local function syncConfigVars(fromMemory)
 	end
 end
 
-local function applyDecodedConfigTable(d, allowOverrideOwnerFromFile)
+local function applyDecodedConfigTable(d)
 	if typeof(d) ~= "table" then return end
-	if allowOverrideOwnerFromFile and typeof(d.ownerName) == "string" and trimStr(d.ownerName) ~= "" then
-		OwnerName = trimStr(d.ownerName)
-	end
 	if tonumber(d.tweenSpeed) and tonumber(d.tweenSpeed) > 0 then TWEEN_SPEED = tonumber(d.tweenSpeed) end
 	if tonumber(d.dodgeSpeed) and tonumber(d.dodgeSpeed) > 0 then DODGE_SPEED = tonumber(d.dodgeSpeed) end
 	if typeof(d.autoBaseY) == "boolean" then autoBaseYEnabled = d.autoBaseY end
@@ -417,20 +398,19 @@ local function applyDecodedConfigTable(d, allowOverrideOwnerFromFile)
 end
 
 local function loadSavedConfig()
+	OwnerName = DEFAULT_OWNER_NAME
 	syncConfigVars(true)
-	local hasMemOwner = typeof(memorySpeedConfig.ownerName) == "string" and trimStr(memorySpeedConfig.ownerName) ~= ""
-	local accFile = getAccountConfigFile()
-	local accData = readJsonFileSafe(accFile)
-
+	local accData = readJsonFileSafe(getAccountConfigFile())
 	if accData then
-		applyDecodedConfigTable(accData, not hasMemOwner)
+		applyDecodedConfigTable(accData)
 	else
 		local fallbackData = readJsonFileSafe(OWNER_SETTINGS_FILE) or readJsonFileSafe(SETTINGS_FILE)
 		if fallbackData then
-			applyDecodedConfigTable(fallbackData, not hasMemOwner)
+			applyDecodedConfigTable(fallbackData)
 		end
 	end
 
+	OwnerName = DEFAULT_OWNER_NAME
 	isOwner = isLocalPlayerOwner()
 	role = isOwner and "owner" or "alt"
 	syncConfigVars(false)
@@ -1394,11 +1374,11 @@ local function announceCommands(isEN)
 	if not isAltReplyLeader() then return end
 	local lines = isEN and {
 		"Commands: re, stop, tspeed:{num}, dspeed:{num}, autobase_y, basey:{num}, toggle_scan, tfreeze, antiafk",
-		"More: r97:{s}, go97:{s}, r0:{s}, go0:{s}, tr97, tr0, ena_lowreset, go, upd, cmd_ta, cmd_tv",
+		"More: r97:{s}, go97:{s}, r0:{s}, go0:{s}, tr97, tr0, ena_lowreset, go, cmd_ta, cmd_tv",
 		"Whitelist: whitelistadd:{name}, whitelistdel:{name}, whitelist",
 	} or {
 		"Lenh: re, stop, tspeed:{so}, dspeed:{so}, autobase_y, basey:{so}, toggle_scan, tfreeze, antiafk",
-		"Them: r97:{s}, go97:{s}, r0:{s}, go0:{s}, tr97, tr0, ena_lowreset, go, upd, cmd_ta, cmd_tv",
+		"Them: r97:{s}, go97:{s}, r0:{s}, go0:{s}, tr97, tr0, ena_lowreset, go, cmd_ta, cmd_tv",
 		"Whitelist: whitelistadd:{ten}, whitelistdel:{ten}, whitelist",
 	}
 	task.spawn(function()
@@ -1504,9 +1484,6 @@ local function handleAuthorizedChatCommand(rawMsg, senderName)
 			stopKillFarm(true); respawnMovePending = false
 			if not isButtonMode then isActive = true; callUiRefresh("action") end
 			sendAntiTagChat("Moving to set position with obstacle dodge"); goUpToPlatform(); return
-		elseif lower == "$upd" then
-			sendAntiTagChat("Updating script now")
-			if triggerAutoUpdate then triggerAutoUpdate(nil) end; return
 		end
 
 		if applyPositiveSpeed(lower, "%$tspeed", "Tween speed", function(n) TWEEN_SPEED = n end) then return end
@@ -2061,7 +2038,7 @@ local function setMbRegionMode(enabled)
 end
 
 -- ==========================================
--- CHẾT / RESPAWN, UNLOAD & UPDATE
+-- CHẾT / RESPAWN & UNLOAD
 -- ==========================================
 local function hookCharacter(char)
 	if isUnloaded then return end
@@ -2130,42 +2107,6 @@ local function unloadScript()
 
 	customSetPoint, matchedCallSymbol, matchedCallIndex, savedOriginCFrame = nil, "", nil, nil
 	table.clear(uiRefreshLists)
-end
-
-local function fetchNoCacheRaw(url)
-	local sep = string.find(url, "?", 1, true) and "&" or "?"
-	return game:HttpGet(url .. sep .. "t=" .. os.time() .. "_" .. math.random(1000, 9999), true)
-end
-
-triggerAutoUpdate = function(updateBtn)
-	if isUnloaded or isUpdating then return end
-	isUpdating = true
-	local oldText = updateBtn and updateBtn.Text or "UPDATE"
-	local oldColor = updateBtn and updateBtn.BackgroundColor3 or Color3.fromRGB(35, 115, 165)
-	local function setBtn(txt, col)
-		if updateBtn and updateBtn.Parent then updateBtn.Text = txt; if col then updateBtn.BackgroundColor3 = col end end
-	end
-
-	setBtn("CHECKING...", Color3.fromRGB(165, 125, 35))
-	task.spawn(function()
-		local okFetch, rawCode = pcall(fetchNoCacheRaw, SCRIPT_RAW_URL)
-		if not okFetch or typeof(rawCode) ~= "string" or #rawCode == 0 then
-			isUpdating = false; setBtn("FETCH FAIL", Color3.fromRGB(165, 45, 55))
-			task.delay(1.8, function() if not isUnloaded and not isUpdating then setBtn(oldText, oldColor) end end)
-			return
-		end
-		setBtn("UPDATING...", Color3.fromRGB(35, 135, 185))
-		local compiledFn, compileErr = loadstring(rawCode)
-		if not compiledFn then
-			isUpdating = false; warn("[SkyPlatform Update] Compile error:", compileErr)
-			setBtn("SYNTAX ERR", Color3.fromRGB(165, 45, 55))
-			task.delay(2, function() if not isUnloaded and not isUpdating then setBtn(oldText, oldColor) end end)
-			return
-		end
-		unloadScript(); task.wait(0.05)
-		local okRun, runErr = pcall(compiledFn)
-		if not okRun then warn("[SkyPlatform Update] Runtime error:", runErr) end
-	end)
 end
 
 -- ==========================================
@@ -2383,7 +2324,7 @@ local function buildMainGui()
 	gui.Name, gui.ResetOnSpawn, gui.ZIndexBehavior, gui.Parent = "SkyPlatformControlGui", false, Enum.ZIndexBehavior.Sibling, playerGui
 	activeGui = gui
 
-	local panelHeight = isOwner and 806 or 582
+	local panelHeight = isOwner and 780 or 556
 	local frame = Instance.new("Frame")
 	frame.Name, frame.Size, frame.Position = "ControlPanel", UDim2.fromOffset(224, panelHeight), UDim2.fromOffset(mainGuiPos.x, mainGuiPos.y)
 	frame.BackgroundColor3, frame.BorderSizePixel = Color3.fromRGB(24, 26, 32), 0
@@ -2405,7 +2346,7 @@ local function buildMainGui()
 	title.TextColor3, title.Font, title.TextSize = Color3.fromRGB(235, 238, 245), Enum.Font.GothamBold, 11
 	title.TextXAlignment, title.Parent = Enum.TextXAlignment.Left, titleBar
 
-	local ownerBox = createLabeledRow(frame, "OwnerNameRow", 30, "Owner Name", OwnerName, "nhập tên owner...", function(raw, box)
+	createLabeledRow(frame, "OwnerNameRow", 30, "Owner Name", OwnerName, "nhập tên owner...", function(raw, box)
 		if raw == "" then
 			box.Text = OwnerName
 			return
@@ -2478,9 +2419,7 @@ local function buildMainGui()
 		createAntiAfkToggleButton(frame, "AltAntiAfkButton", UDim2.fromOffset(8, nextY + 2))
 	end
 
-	local updateBtn = createButton(frame, "UpdateButton", UDim2.new(1, -16, 0, 22), UDim2.new(0, 8, 1, -54), Color3.fromRGB(35, 115, 165), "UPDATE", Enum.Font.GothamBold, 10)
 	local unloadBtn = createButton(frame, "UnloadButton", UDim2.new(1, -16, 0, 22), UDim2.new(0, 8, 1, -28), Color3.fromRGB(130, 40, 45), "UNLOAD", Enum.Font.GothamBold, 10)
-	updateBtn.MouseButton1Click:Connect(function() if not isUnloaded then triggerAutoUpdate(updateBtn) end end)
 	unloadBtn.MouseButton1Click:Connect(function() unloadScript() end)
 
 	for k in pairs(uiRefreshLists) do callUiRefresh(k) end

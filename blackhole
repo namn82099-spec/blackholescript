@@ -1,5 +1,5 @@
 -- ==========================================
--- SKY PLATFORM + MAP BREAK (FIXED + ALT/OWNER SAFE)
+-- SKY PLATFORM + MAP BREAK (WITH ANTI AFK TOGGLE)
 -- ==========================================
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -14,7 +14,6 @@ while not LocalPlayer do
 	LocalPlayer = Players.LocalPlayer
 end
 
--- Giữ tên acc owner cố định để acc alt không tự biến thành owner
 local DEFAULT_OWNER_NAME = "baconmaster_kk"
 local SETTINGS_FILE = "SkyPlatform_SpeedConfig.json"
 local OWNER_PLAT_FILE = "SkyPlatform_SavedPoints.json"
@@ -24,8 +23,8 @@ local CALL_PREFIX = "__SP_CALL__:"
 local FIXED_FALLBACK_POS = Vector3.new(0, 1000, 0)
 local ANTI_AFK_INTERVAL_SEC = 600 -- 10 phút
 
-local DEFAULT_MAIN_GUI_POS = { x = 18, y = 120 }
-local DEFAULT_MB_GUI_POS = { x = 254, y = 120 }
+local DEFAULT_MAIN_GUI_POS = { x = 660, y = 180 }
+local DEFAULT_MB_GUI_POS = { x = 24, y = 18 }
 
 local function trimStr(s)
 	return ((tostring(s or "")):match("^%s*(.-)%s*$") or "")
@@ -66,7 +65,7 @@ end
 local memorySpeedConfig = {
 	ownerName = DEFAULT_OWNER_NAME,
 	tweenSpeed = 200, dodgeSpeed = 370,
-	autoBaseY = false, baseY = nil, scanObstacle = true, altSymbol = "",
+	autoBaseY = true, baseY = 400, scanObstacle = false, altSymbol = "",
 	altIsLeaderButtonEnabled = false,
 	delayR97 = 6, delayGo97 = 1.5, delayRZero = 6, delayGoZero = 1.5,
 	autoPressR97Enabled = false, autoPressRZeroEnabled = false,
@@ -107,6 +106,7 @@ end
 
 local isOwner = isLocalPlayerOwner()
 local role = isOwner and "owner" or "alt"
+local manualAltPanelOpen = false
 
 local TWEEN_SPEED, DODGE_SPEED = 200, 370
 local DEFAULT_DELAY_R_97, DEFAULT_DELAY_GO_97 = 6, 1.5
@@ -129,7 +129,7 @@ local SCAN_INTERVAL, CLIMB_EXTRA_STUDS, M1_SPAM_INTERVAL = 1 / 200, 100, 0.08
 
 local isUnloaded, isActive, isButtonMode = false, false, false
 local isAutoReset97, isAutoPressROnZeroHp, isKillFarm = false, false, false
-local autoBaseYEnabled, customBaseY, scanObstacleEnabled = false, nil, true
+local autoBaseYEnabled, customBaseY, scanObstacleEnabled = true, 400, false
 local activeTween, activeMoveSequence = nil, false
 local freezeRenderConn, freezeHeartConn, frozenCFrame = nil, nil, nil
 local hpWatchConn, hp97PollThread, zeroHpWatchConn, zeroHpDiedConn = nil, nil, nil, nil
@@ -184,7 +184,6 @@ local function isAltReplyLeader()
 	if altIsLeaderButtonEnabled then
 		return true
 	end
-
 	local fallbackLeader = nil
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if not isOwnerPlayer(plr) then
@@ -251,7 +250,6 @@ local function resolvePlayerByShortName(query)
 	local q = normStr(query)
 	if q == "" then return nil end
 	local bestPlr, bestScore = nil, -math.huge
-
 	for _, plr in ipairs(Players:GetPlayers()) do
 		local ln, ld = string.lower(plr.Name), string.lower(plr.DisplayName or "")
 		local score = nil
@@ -287,7 +285,7 @@ local function captureCurrentGuiPositions()
 end
 
 local function reindexSavedPoints()
-	for i, item in ipairs(savedPositionList) do item.label = "Pos #" .. i end
+	for i, item in ipairs(savedPositionList) do item.label = "#" .. i end
 	if #savedPositionList == 0 then
 		selectedListIndex, customSetPoint = nil, nil
 	else
@@ -302,7 +300,7 @@ local function saveOwnerPointsToFile()
 		local arr = {}
 		for i, item in ipairs(savedPositionList) do
 			if item and item.pos then
-				table.insert(arr, { label = "Pos #" .. i, x = item.pos.X, y = item.pos.Y, z = item.pos.Z })
+				table.insert(arr, { label = "#" .. i, x = item.pos.X, y = item.pos.Y, z = item.pos.Z })
 			end
 		end
 		writefile(OWNER_PLAT_FILE, HttpService:JSONEncode(arr))
@@ -320,7 +318,7 @@ local function loadOwnerPointsFromFile()
 	local loaded = {}
 	for i, e in ipairs(decoded) do
 		if type(e) == "table" and tonumber(e.x) and tonumber(e.y) and tonumber(e.z) then
-			table.insert(loaded, { label = "Pos #" .. i, pos = Vector3.new(tonumber(e.x), tonumber(e.y), tonumber(e.z)) })
+			table.insert(loaded, { label = "#" .. i, pos = Vector3.new(tonumber(e.x), tonumber(e.y), tonumber(e.z)) })
 		end
 	end
 	savedPositionList = loaded
@@ -417,6 +415,7 @@ local function loadSavedConfig()
 
 	isOwner = isLocalPlayerOwner()
 	role = isOwner and "owner" or "alt"
+	manualAltPanelOpen = false
 	syncConfigVars(false)
 end
 
@@ -457,6 +456,7 @@ local function applyOwnerNameChangeFromGui(newName)
 	memorySpeedConfig.ownerName = OwnerName
 	isOwner = isLocalPlayerOwner()
 	role = isOwner and "owner" or "alt"
+	manualAltPanelOpen = false
 	saveConfig()
 	if rebuildAllGuis then
 		rebuildAllGuis()
@@ -920,6 +920,7 @@ local function stopKillFarm(unfreeze)
 		end
 	end
 	if unfreeze ~= false then stopFreeze() end
+	callUiRefresh("action")
 end
 
 local function startKillFarmLoop()
@@ -1540,7 +1541,7 @@ local function setPointOnly()
 	if isUnloaded then return end
 	local feet = getFeetPos(0)
 	if not feet then return end
-	table.insert(savedPositionList, { label = "Pos #" .. (#savedPositionList + 1), pos = feet })
+	table.insert(savedPositionList, { label = "#" .. (#savedPositionList + 1), pos = feet })
 	selectedListIndex = #savedPositionList
 	reindexSavedPoints(); saveOwnerPointsToFile(); callUiRefresh("ownerList")
 end
@@ -1553,22 +1554,22 @@ end
 
 local mbCfg = {
 	centerPos = nil,
-	orbitSpeed = 140,
+	orbitSpeed = 2000,
 	expandSpeed = 28,
-	maxRadius = 180,
+	maxRadius = 50,
 	angularStep = 0.16,
 	arriveRadius = 2.2,
 
 	footDropStuds = 0,
-	climbStepStuds = 10,
+	climbStepStuds = 5,
 	maxClimbSteps = 5,
 
-	regionMode = false,
+	regionMode = true,
 	point1 = nil,
 	point2 = nil,
-	regionSpeed = 150,
-	regionThickness = 14,
-	regionRepeatCount = 2,
+	regionSpeed = 400,
+	regionThickness = 5,
+	regionRepeatCount = 10,
 }
 
 local mbRunning = false
@@ -1665,21 +1666,13 @@ local function updateRadiusRing(customCenter)
 	end
 	if not radiusRingPart or not radiusRingPart.Parent then
 		local p = Instance.new("Part")
-		p.Name = "MapBreakMaxRadiusRing"
-		p.Shape = Enum.PartType.Cylinder
-		p.Anchored = true
-		p.CanCollide = false
-		p.CanQuery = false
-		p.CanTouch = false
-		p.CastShadow = false
-		p.Material = Enum.Material.SmoothPlastic
-		p.Color = Color3.fromRGB(255, 65, 65)
-		p.Transparency = 0.78
+		p.Name, p.Shape = "MapBreakMaxRadiusRing", Enum.PartType.Cylinder
+		p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
+		p.Material, p.Color, p.Transparency = Enum.Material.SmoothPlastic, Color3.fromRGB(255, 65, 65), 0.78
 		p.Parent = workspace:FindFirstChild("CurrentCamera") or workspace
 		radiusRingPart = p
 	end
-	local rad = math.max(tonumber(mbCfg.maxRadius) or 5, 5)
-	local diam = rad * 2
+	local diam = math.max(tonumber(mbCfg.maxRadius) or 5, 5) * 2
 	radiusRingPart.Size = Vector3.new(0.4, diam, diam)
 	radiusRingPart.CFrame = CFrame.new(center) * CFrame.Angles(0, 0, math.rad(90))
 end
@@ -1693,24 +1686,15 @@ local function updateRegionVisual(yOverride)
 	if not regionBoxPart or not regionBoxPart.Parent then
 		local b = Instance.new("Part")
 		b.Name = "MapBreakRegionPreview"
-		b.Anchored = true
-		b.CanCollide = false
-		b.CanQuery = false
-		b.CanTouch = false
-		b.CastShadow = false
-		b.Material = Enum.Material.SmoothPlastic
-		b.Color = Color3.fromRGB(65, 175, 255)
-		b.Transparency = 0.78
+		b.Anchored, b.CanCollide, b.CanQuery, b.CanTouch, b.CastShadow = true, false, false, false, false
+		b.Material, b.Color, b.Transparency = Enum.Material.SmoothPlastic, Color3.fromRGB(65, 175, 255), 0.78
 		b.Parent = workspace:FindFirstChild("CurrentCamera") or workspace
 		regionBoxPart = b
 	end
 	if not regionOutlineBox or not regionOutlineBox.Parent then
 		local sb = Instance.new("SelectionBox")
-		sb.Name = "MapBreakRegionOutline"
-		sb.LineThickness = 0.08
-		sb.Color3 = Color3.fromRGB(50, 190, 255)
-		sb.SurfaceColor3 = Color3.fromRGB(50, 190, 255)
-		sb.SurfaceTransparency = 0.88
+		sb.Name, sb.LineThickness = "MapBreakRegionOutline", 0.08
+		sb.Color3, sb.SurfaceColor3, sb.SurfaceTransparency = Color3.fromRGB(50, 190, 255), Color3.fromRGB(50, 190, 255), 0.88
 		sb.Adornee = regionBoxPart
 		sb.Parent = workspace:FindFirstChild("CurrentCamera") or workspace
 		regionOutlineBox = sb
@@ -1759,20 +1743,14 @@ local function ensureMapBreakMover(hrp)
 	end
 	clearMapBreakMover()
 	local att = Instance.new("Attachment")
-	att.Name = "MapBreakAtt"
-	att.Parent = hrp
+	att.Name, att.Parent = "MapBreakAtt", hrp
 
 	local lv = Instance.new("LinearVelocity")
-	lv.Name = "MapBreakLV"
-	lv.Attachment0 = att
-	lv.RelativeTo = Enum.ActuatorRelativeTo.World
-	lv.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
-	lv.MaxForce = math.huge
-	lv.VectorVelocity = Vector3.zero
-	lv.Parent = hrp
+	lv.Name, lv.Attachment0 = "MapBreakLV", att
+	lv.RelativeTo, lv.VelocityConstraintMode = Enum.ActuatorRelativeTo.World, Enum.VelocityConstraintMode.Vector
+	lv.MaxForce, lv.VectorVelocity, lv.Parent = math.huge, Vector3.zero, hrp
 
-	mbAtt = att
-	mbLv = lv
+	mbAtt, mbLv = att, lv
 	return lv
 end
 
@@ -1876,10 +1854,10 @@ end
 local function startRegionBreak(myToken)
 	if not mbCfg.point1 or not mbCfg.point2 then return end
 	local p1, p2 = mbCfg.point1, mbCfg.point2
-	local spd = math.max(tonumber(mbCfg.regionSpeed) or 150, 1)
-	local thick = math.max(tonumber(mbCfg.regionThickness) or 14, 1)
-	local repeatCount = math.max(math.floor(tonumber(mbCfg.regionRepeatCount) or 2), 1)
-	local climbStep = tonumber(mbCfg.climbStepStuds) or 10
+	local spd = math.max(tonumber(mbCfg.regionSpeed) or 400, 1)
+	local thick = math.max(tonumber(mbCfg.regionThickness) or 5, 1)
+	local repeatCount = math.max(math.floor(tonumber(mbCfg.regionRepeatCount) or 10), 1)
+	local climbStep = tonumber(mbCfg.climbStepStuds) or 5
 	local baseY = math.min(p1.Y, p2.Y)
 
 	for repIdx = 0, repeatCount - 1 do
@@ -1905,10 +1883,10 @@ local function startOrbitBreak(myToken)
 	local baseCenter = mbCfg.centerPos or getFeetPos(mbCfg.footDropStuds)
 	if not baseCenter then return end
 
-	local orbitSpd = math.max(tonumber(mbCfg.orbitSpeed) or 140, 1)
+	local orbitSpd = math.max(tonumber(mbCfg.orbitSpeed) or 2000, 1)
 	local expandSpd = math.max(tonumber(mbCfg.expandSpeed) or 28, 0.1)
-	local maxRad = math.max(tonumber(mbCfg.maxRadius) or 180, 5)
-	local climbStep = tonumber(mbCfg.climbStepStuds) or 10
+	local maxRad = math.max(tonumber(mbCfg.maxRadius) or 50, 5)
+	local climbStep = tonumber(mbCfg.climbStepStuds) or 5
 	local totalSteps = math.max(math.floor(tonumber(mbCfg.maxClimbSteps) or 5), 1)
 	local dAngle = math.max(tonumber(mbCfg.angularStep) or 0.16, 0.05)
 	local wpTol = math.max(tonumber(mbCfg.arriveRadius) or 2.2, 1.1)
@@ -1927,20 +1905,12 @@ local function startOrbitBreak(myToken)
 
 		while radius < maxRad and not isUnloaded and mbRunning and mbToken == myToken do
 			angle += dAngle
-			local estPos = Vector3.new(
-				centerNow.X + math.cos(angle) * radius,
-				yNow,
-				centerNow.Z + math.sin(angle) * radius
-			)
+			local estPos = Vector3.new(centerNow.X + math.cos(angle) * radius, yNow, centerNow.Z + math.sin(angle) * radius)
 			local segDist = math.max((estPos - prevPos).Magnitude, 0.5)
 			local segTime = math.max(segDist / orbitSpd, 0.015)
 			radius = math.min(maxRad, radius + (expandSpd * segTime))
 
-			local nextPos = Vector3.new(
-				centerNow.X + math.cos(angle) * radius,
-				yNow,
-				centerNow.Z + math.sin(angle) * radius
-			)
+			local nextPos = Vector3.new(centerNow.X + math.cos(angle) * radius, yNow, centerNow.Z + math.sin(angle) * radius)
 			if not mbDriveToPoint(nextPos, orbitSpd, myToken, wpTol) then
 				mbRunning = false
 				break
@@ -2120,29 +2090,29 @@ local function createButton(parent, name, size, pos, bgColor, text, font, textSi
 	btn.Name, btn.Size, btn.Position = name, size, pos
 	btn.BackgroundColor3, btn.Text = bgColor, text
 	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	btn.Font, btn.TextSize, btn.Parent = font or Enum.Font.GothamBold, textSize or 12, parent
-	local corner = Instance.new("UICorner"); corner.CornerRadius = UDim.new(0, 6); corner.Parent = btn
+	btn.Font, btn.TextSize, btn.Parent = font or Enum.Font.GothamBold, textSize or 11, parent
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
 	return btn
 end
 
 local function createLabeledRow(parent, name, yPos, labelText, initialText, placeholderText, onCommit)
 	local row = Instance.new("Frame")
-	row.Name, row.Size, row.Position = name, UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, yPos)
+	row.Name, row.Size, row.Position = name, UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, yPos)
 	row.BackgroundColor3, row.BorderSizePixel, row.Parent = Color3.fromRGB(36, 39, 48), 0, parent
-	local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 6); rc.Parent = row
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 5)
 
 	local lbl = Instance.new("TextLabel")
 	lbl.Size, lbl.Position = UDim2.new(0.50, -4, 1, 0), UDim2.fromOffset(6, 0)
 	lbl.BackgroundTransparency, lbl.Text = 1, labelText
-	lbl.TextColor3, lbl.Font, lbl.TextSize = Color3.fromRGB(215, 220, 232), Enum.Font.GothamSemibold, 10
+	lbl.TextColor3, lbl.Font, lbl.TextSize = Color3.fromRGB(215, 220, 232), Enum.Font.GothamSemibold, 9
 	lbl.TextXAlignment, lbl.Parent = Enum.TextXAlignment.Left, row
 
 	local box = Instance.new("TextBox")
-	box.Name, box.Size, box.Position = "InputBox", UDim2.new(0.48, -4, 0, 18), UDim2.new(0.52, 0, 0.5, -9)
+	box.Name, box.Size, box.Position = "InputBox", UDim2.new(0.48, -4, 0, 16), UDim2.new(0.52, 0, 0.5, -8)
 	box.BackgroundColor3, box.Text, box.PlaceholderText = Color3.fromRGB(24, 26, 32), initialText, placeholderText
 	box.PlaceholderColor3, box.TextColor3 = Color3.fromRGB(130, 136, 152), Color3.fromRGB(255, 235, 165)
-	box.Font, box.TextSize, box.ClearTextOnFocus, box.Parent = Enum.Font.GothamBold, 10, false, row
-	local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 4); bc.Parent = box
+	box.Font, box.TextSize, box.ClearTextOnFocus, box.Parent = Enum.Font.GothamBold, 9, false, row
+	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 4)
 
 	box.FocusLost:Connect(function()
 		if not isUnloaded then onCommit(trimStr(box.Text), box) end
@@ -2159,10 +2129,19 @@ local function bindToggleButton(btn, key, getState, onText, offText, onCol, offC
 	end)
 end
 
+local function createAntiAfkToggleButton(parent, name, pos)
+	local btn = createButton(parent, name, UDim2.new(1, -16, 0, 22), pos, Color3.fromRGB(50, 56, 70), "", Enum.Font.GothamBold, 9)
+	bindToggleButton(btn, "antiAfk", function() return isAntiAfkEnabled end, "[✓] Anti AFK (10p -> M): BẬT", "[ ] Anti AFK (10p -> M): TẮT", Color3.fromRGB(45, 145, 105), Color3.fromRGB(50, 56, 70))
+	btn.MouseButton1Click:Connect(function()
+		if not isUnloaded then setAntiAfkEnabled(not isAntiAfkEnabled) end
+	end)
+	return btn
+end
+
 local function populateAltControls(container, startY, includeActionHeader)
 	local y = startY
 	if includeActionHeader then
-		local actionBtn = createButton(container, "AltActionButton", UDim2.new(1, -16, 0, 32), UDim2.fromOffset(8, y), Color3.fromRGB(50, 54, 65), "TẮT", Enum.Font.GothamBold, 13)
+		local actionBtn = createButton(container, "AltActionButton", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, y), Color3.fromRGB(165, 50, 50), "TẮT", Enum.Font.GothamBold, 12)
 		registerUiRefresh("action", function()
 			if isUnloaded or not actionBtn or not actionBtn.Parent then return end
 			if isButtonMode then
@@ -2170,7 +2149,7 @@ local function populateAltControls(container, startY, includeActionHeader)
 			elseif isActive then
 				actionBtn.Text, actionBtn.BackgroundColor3 = "BẬT", Color3.fromRGB(45, 170, 95)
 			else
-				actionBtn.Text, actionBtn.BackgroundColor3 = "TẮT", Color3.fromRGB(170, 55, 55)
+				actionBtn.Text, actionBtn.BackgroundColor3 = "TẮT", Color3.fromRGB(165, 50, 50)
 			end
 		end)
 		actionBtn.MouseButton1Click:Connect(function()
@@ -2180,33 +2159,33 @@ local function populateAltControls(container, startY, includeActionHeader)
 			else isActive = not isActive; callUiRefresh("action"); if isActive then goUpToPlatform() else goBackToOrigin() end end
 		end)
 
-		local checkBtn = createButton(container, "AltModeCheckButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, y + 38), Color3.fromRGB(40, 43, 52), "[ ] Chế độ Nút bấm", Enum.Font.GothamSemibold, 11)
+		local checkBtn = createButton(container, "AltModeCheckButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, y + 32), Color3.fromRGB(40, 43, 52), "[] Chế độ Nút bấm", Enum.Font.GothamSemibold, 10)
 		checkBtn.MouseButton1Click:Connect(function()
 			if isUnloaded then return end
 			isButtonMode = not isButtonMode
 			if isButtonMode then respawnMovePending = false end
-			checkBtn.Text = isButtonMode and "[✓] Chế độ Nút bấm" or "[ ] Chế độ Nút bấm"
+			checkBtn.Text = isButtonMode and "[✓] Chế độ Nút bấm" or "[] Chế độ Nút bấm"
 			checkBtn.BackgroundColor3 = isButtonMode and Color3.fromRGB(60, 95, 140) or Color3.fromRGB(40, 43, 52)
 			callUiRefresh("action")
 		end)
-		y += 68
+		y += 58
 	end
 
 	local symbolBox = createLabeledRow(container, "AltSymbolRow", y, "Ký hiệu", altSymbol, "nhập ký hiệu...", function(raw, box)
 		altSymbol = raw:gsub(":", ""); box.Text = altSymbol; saveConfig(); callUiRefresh("altStatus")
 	end)
 
-	local leaderBtn = createButton(container, "AltLeaderToggleBtn", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, y + 27), Color3.fromRGB(40, 43, 52), "", Enum.Font.GothamSemibold, 11)
-	bindToggleButton(leaderBtn, "altLeaderBtn", function() return altIsLeaderButtonEnabled end, "[✓] Đặt làm Leader: BẬT", "[ ] Đặt làm Leader: TẮT", Color3.fromRGB(165, 115, 35), Color3.fromRGB(40, 43, 52))
+	local leaderBtn = createButton(container, "AltLeaderToggleBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, y + 25), Color3.fromRGB(40, 43, 52), "", Enum.Font.GothamSemibold, 9)
+	bindToggleButton(leaderBtn, "altLeaderBtn", function() return altIsLeaderButtonEnabled end, "[✓] Đặt làm Leader: BẬT", "[] Đặt làm Leader: TẮT", Color3.fromRGB(165, 115, 35), Color3.fromRGB(40, 43, 52))
 	leaderBtn.MouseButton1Click:Connect(function()
 		if not isUnloaded then setAltLeaderButtonToggle(not altIsLeaderButtonEnabled) end
 	end)
 
 	local statusLbl = Instance.new("TextLabel")
-	statusLbl.Name, statusLbl.Size, statusLbl.Position = "AltMatchedStatus", UDim2.new(1, -16, 0, 17), UDim2.fromOffset(8, y + 54)
+	statusLbl.Name, statusLbl.Size, statusLbl.Position = "AltMatchedStatus", UDim2.new(1, -16, 0, 16), UDim2.fromOffset(8, y + 50)
 	statusLbl.BackgroundColor3, statusLbl.Text = Color3.fromRGB(36, 40, 50), "Chưa nhận vị trí khớp"
-	statusLbl.TextColor3, statusLbl.Font, statusLbl.TextSize, statusLbl.Parent = Color3.fromRGB(185, 190, 205), Enum.Font.GothamBold, 10, container
-	local stc = Instance.new("UICorner"); stc.CornerRadius = UDim.new(0, 5); stc.Parent = statusLbl
+	statusLbl.TextColor3, statusLbl.Font, statusLbl.TextSize, statusLbl.Parent = Color3.fromRGB(185, 190, 205), Enum.Font.GothamBold, 9, container
+	Instance.new("UICorner", statusLbl).CornerRadius = UDim.new(0, 4)
 
 	registerUiRefresh("altStatus", function()
 		if isUnloaded or not statusLbl or not statusLbl.Parent then return end
@@ -2218,58 +2197,54 @@ local function populateAltControls(container, startY, includeActionHeader)
 		end
 	end)
 
-	local reset97Btn = createButton(container, "AutoReset97Button", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, y + 74), Color3.fromRGB(40, 43, 52), "", Enum.Font.GothamSemibold, 10)
-	bindToggleButton(reset97Btn, "reset97", function() return isAutoReset97 end, "[✓] Nút 1: HP<99 -> Reset", "[ ] Nút 1: HP<99 -> Reset", Color3.fromRGB(145, 85, 40), Color3.fromRGB(40, 43, 52))
+	local reset97Btn = createButton(container, "AutoReset97Button", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, y + 69), Color3.fromRGB(40, 43, 52), "", Enum.Font.GothamSemibold, 9)
+	bindToggleButton(reset97Btn, "reset97", function() return isAutoReset97 end, "[✓] Nút 1: HP<99 -> Reset", "[] Nút 1: HP<99 -> Reset", Color3.fromRGB(145, 85, 40), Color3.fromRGB(40, 43, 52))
 	reset97Btn.MouseButton1Click:Connect(function() if not isUnloaded then setLowResetEnabled(not isAutoReset97) end end)
 
-	local pressR97Btn = createButton(container, "PressR97ToggleBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, y + 100), Color3.fromRGB(85, 50, 55), "", Enum.Font.GothamSemibold, 10)
-	bindToggleButton(pressR97Btn, "pressR97", function() return autoPressR97Enabled end, "[✓] Tự ấn R (Nút 1): BẬT", "[ ] Tự ấn R (Nút 1): TẮT", Color3.fromRGB(45, 120, 95), Color3.fromRGB(85, 50, 55))
+	local pressR97Btn = createButton(container, "PressR97ToggleBtn", UDim2.new(1, -16, 0, 20), UDim2.fromOffset(8, y + 94), Color3.fromRGB(85, 50, 55), "", Enum.Font.GothamSemibold, 9)
+	bindToggleButton(pressR97Btn, "pressR97", function() return autoPressR97Enabled end, "[✓] Tự ấn R (Nút 1): BẬT", "[] Tự ấn R (Nút 1): TẮT", Color3.fromRGB(45, 120, 95), Color3.fromRGB(85, 50, 55))
 	pressR97Btn.MouseButton1Click:Connect(function() if not isUnloaded then setPressR97Toggle(not autoPressR97Enabled) end end)
 
-	local delayR97Box = createLabeledRow(container, "DelayR97Row", y + 124, "Delay R 1 (s)", tostring(delayR97), "6", function(raw, box)
+	local delayR97Box = createLabeledRow(container, "DelayR97Row", y + 117, "Delay R 1 (s)", tostring(delayR97), "6", function(raw, box)
 		local n = tonumber(raw); if n and n >= 0 then delayR97 = n; saveConfig() end; box.Text = tostring(delayR97)
 	end)
-	local delayGo97Box = createLabeledRow(container, "DelayGo97Row", y + 150, "Delay Bay 1 (s)", tostring(delayGo97), "1.5", function(raw, box)
+	local delayGo97Box = createLabeledRow(container, "DelayGo97Row", y + 141, "Delay Bay 1 (s)", tostring(delayGo97), "1.5", function(raw, box)
 		local n = tonumber(raw); if n and n >= 0 then delayGo97 = n; saveConfig() end; box.Text = tostring(delayGo97)
 	end)
 
-	local zeroHpRBtn = createButton(container, "ZeroHpPressRButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, y + 178), Color3.fromRGB(40, 43, 52), "", Enum.Font.GothamSemibold, 10)
-	bindToggleButton(zeroHpRBtn, "zeroR", function() return isAutoPressROnZeroHp end, "[✓] Nút 2: HP=0 -> Bay", "[ ] Nút 2: HP=0 -> Bay", Color3.fromRGB(130, 95, 35), Color3.fromRGB(40, 43, 52))
+	local zeroHpRBtn = createButton(container, "ZeroHpPressRButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, y + 166), Color3.fromRGB(40, 43, 52), "", Enum.Font.GothamSemibold, 9)
+	bindToggleButton(zeroHpRBtn, "zeroR", function() return isAutoPressROnZeroHp end, "[✓] Nút 2: HP=0 -> Bay", "[] Nút 2: HP=0 -> Bay", Color3.fromRGB(130, 95, 35), Color3.fromRGB(40, 43, 52))
 	zeroHpRBtn.MouseButton1Click:Connect(function() if not isUnloaded then setZeroHpPressREnabled(not isAutoPressROnZeroHp) end end)
 
-	local pressRZeroBtn = createButton(container, "PressRZeroToggleBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, y + 204), Color3.fromRGB(85, 50, 55), "", Enum.Font.GothamSemibold, 10)
-	bindToggleButton(pressRZeroBtn, "pressRZero", function() return autoPressRZeroEnabled end, "[✓] Tự ấn R (Nút 2): BẬT", "[ ] Tự ấn R (Nút 2): TẮT", Color3.fromRGB(45, 120, 95), Color3.fromRGB(85, 50, 55))
+	local pressRZeroBtn = createButton(container, "PressRZeroToggleBtn", UDim2.new(1, -16, 0, 20), UDim2.fromOffset(8, y + 191), Color3.fromRGB(85, 50, 55), "", Enum.Font.GothamSemibold, 9)
+	bindToggleButton(pressRZeroBtn, "pressRZero", function() return autoPressRZeroEnabled end, "[✓] Tự ấn R (Nút 2): BẬT", "[] Tự ấn R (Nút 2): TẮT", Color3.fromRGB(45, 120, 95), Color3.fromRGB(85, 50, 55))
 	pressRZeroBtn.MouseButton1Click:Connect(function() if not isUnloaded then setPressRZeroToggle(not autoPressRZeroEnabled) end end)
 
-	local delayRZeroBox = createLabeledRow(container, "DelayRZeroRow", y + 228, "Delay R 2 (s)", tostring(delayRZero), "6", function(raw, box)
+	local delayRZeroBox = createLabeledRow(container, "DelayRZeroRow", y + 214, "Delay R 2 (s)", tostring(delayRZero), "6", function(raw, box)
 		local n = tonumber(raw); if n and n >= 0 then delayRZero = n; saveConfig() end; box.Text = tostring(delayRZero)
 	end)
-	local delayGoZeroBox = createLabeledRow(container, "DelayGoZeroRow", y + 254, "Delay Bay 2 (s)", tostring(delayGoZero), "1.5", function(raw, box)
+	local delayGoZeroBox = createLabeledRow(container, "DelayGoZeroRow", y + 238, "Delay Bay 2 (s)", tostring(delayGoZero), "1.5", function(raw, box)
 		local n = tonumber(raw); if n and n >= 0 then delayGoZero = n; saveConfig() end; box.Text = tostring(delayGoZero)
 	end)
 
-	local tweenBox = createLabeledRow(container, "TweenSpeedRow", y + 284, "Tween Speed", tostring(TWEEN_SPEED), "200", function(raw, box)
+	local tweenBox = createLabeledRow(container, "TweenSpeedRow", y + 264, "Tween Speed", tostring(TWEEN_SPEED), "200", function(raw, box)
 		local n = tonumber(raw); if n and n > 0 then TWEEN_SPEED = n; saveConfig() end; box.Text = tostring(TWEEN_SPEED)
 	end)
-	local dodgeBox = createLabeledRow(container, "DodgeSpeedRow", y + 310, "Dodge Tween", tostring(DODGE_SPEED), "370", function(raw, box)
+	local dodgeBox = createLabeledRow(container, "DodgeSpeedRow", y + 288, "Dodge Tween", tostring(DODGE_SPEED), "370", function(raw, box)
 		local n = tonumber(raw); if n and n > 0 then DODGE_SPEED = n; saveConfig() end; box.Text = tostring(DODGE_SPEED)
 	end)
-	local baseYBox = createLabeledRow(container, "BaseYRow", y + 336, "Base Y", tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "", "vd: 1000", function(raw, box)
+	local baseYBox = createLabeledRow(container, "BaseYRow", y + 312, "Base Y", tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "", "400", function(raw, box)
 		if raw == "" then customBaseY = nil; saveConfig(); box.Text = ""; return end
 		local n = tonumber(raw); if n then customBaseY = n; autoBaseYEnabled = true; saveConfig(); callUiRefresh("autoBaseY") end
 		box.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
 	end)
 
-	local autoBaseYBtn = createButton(container, "AutoBaseYButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, y + 364), Color3.fromRGB(40, 43, 52), "", Enum.Font.GothamSemibold, 10)
-	bindToggleButton(autoBaseYBtn, "autoBaseY", function() return autoBaseYEnabled end, "[✓] Base Y (BẬT)", "[ ] Base Y (TẮT)", Color3.fromRGB(45, 125, 95), Color3.fromRGB(40, 43, 52))
+	local autoBaseYBtn = createButton(container, "AutoBaseYButton", UDim2.new(1, -16, 0, 20), UDim2.fromOffset(8, y + 338), Color3.fromRGB(32, 110, 120), "", Enum.Font.GothamBold, 9)
+	bindToggleButton(autoBaseYBtn, "autoBaseY", function() return autoBaseYEnabled end, "[✓] Base Y (BẬT)", "[] Base Y (TẮT)", Color3.fromRGB(32, 110, 120), Color3.fromRGB(40, 43, 52))
 	autoBaseYBtn.MouseButton1Click:Connect(function() if not isUnloaded then setAutoBaseYState(not autoBaseYEnabled) end end)
 
-	local altFreezeBtn = createButton(container, "AltFreezeToggleBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, y + 389), Color3.fromRGB(45, 115, 155), "", Enum.Font.GothamSemibold, 10)
-	bindToggleButton(altFreezeBtn, "altFreeze", function() return altFreezeEnabled end, "[✓] Freeze lên vị trí: BẬT", "[ ] Freeze lên vị trí: TẮT", Color3.fromRGB(45, 115, 155), Color3.fromRGB(85, 50, 55))
-	altFreezeBtn.MouseButton1Click:Connect(function() if not isUnloaded then setAltFreezeToggle(not altFreezeEnabled) end end)
-
-	local scanBtn = createButton(container, "ScanObstacleButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, y + 414), Color3.fromRGB(45, 125, 95), "", Enum.Font.GothamSemibold, 10)
-	bindToggleButton(scanBtn, "scan", function() return scanObstacleEnabled end, "[✓] Quét vật cản: BẬT", "[ ] Quét vật cản: TẮT", Color3.fromRGB(45, 125, 95), Color3.fromRGB(85, 50, 55))
+	local scanBtn = createButton(container, "ScanObstacleButton", UDim2.new(1, -16, 0, 20), UDim2.fromOffset(8, y + 361), Color3.fromRGB(145, 50, 50), "", Enum.Font.GothamBold, 9)
+	bindToggleButton(scanBtn, "scan", function() return scanObstacleEnabled end, "[✓] Quét vật cản: BẬT", "[] Quét vật cản: TẮT", Color3.fromRGB(45, 125, 95), Color3.fromRGB(145, 50, 50))
 	scanBtn.MouseButton1Click:Connect(function() if not isUnloaded then setScanObstacleState(not scanObstacleEnabled) end end)
 
 	registerUiRefresh("altInputs", function()
@@ -2279,16 +2254,7 @@ local function populateAltControls(container, startY, includeActionHeader)
 		tweenBox.Text, dodgeBox.Text = tostring(TWEEN_SPEED), tostring(DODGE_SPEED)
 		baseYBox.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
 	end)
-	return y + 444
-end
-
-local function createAntiAfkToggleButton(parent, name, pos)
-	local btn = createButton(parent, name, UDim2.new(1, -16, 0, 22), pos, Color3.fromRGB(50, 56, 70), "", Enum.Font.GothamBold, 10)
-	bindToggleButton(btn, "antiAfk", function() return isAntiAfkEnabled end, "[✓] Anti AFK (10p -> M): BẬT", "[ ] Anti AFK (10p -> M): TẮT", Color3.fromRGB(45, 145, 105), Color3.fromRGB(50, 56, 70))
-	btn.MouseButton1Click:Connect(function()
-		if not isUnloaded then setAntiAfkEnabled(not isAntiAfkEnabled) end
-	end)
-	return btn
+	return y + 385
 end
 
 local function buildMainGui()
@@ -2301,9 +2267,11 @@ local function buildMainGui()
 	gui.Name, gui.ResetOnSpawn, gui.ZIndexBehavior, gui.Parent = "SkyPlatformControlGui", false, Enum.ZIndexBehavior.Sibling, playerGui
 	activeGui = gui
 
-	local panelHeight = isOwner and 780 or 556
+	local showAltSubPanel = isOwner and manualAltPanelOpen
+	local panelHeight = showAltSubPanel and 1090 or (isOwner and 696 or 516)
+
 	local frame = Instance.new("Frame")
-	frame.Name, frame.Size, frame.Position = "ControlPanel", UDim2.fromOffset(224, panelHeight), UDim2.fromOffset(mainGuiPos.x, mainGuiPos.y)
+	frame.Name, frame.Size, frame.Position = "ControlPanel", UDim2.fromOffset(236, panelHeight), UDim2.fromOffset(mainGuiPos.x, mainGuiPos.y)
 	frame.BackgroundColor3, frame.BorderSizePixel = Color3.fromRGB(24, 26, 32), 0
 	frame.Active, frame.Draggable, frame.Parent = true, true, gui
 	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
@@ -2319,8 +2287,8 @@ local function buildMainGui()
 
 	local title = Instance.new("TextLabel")
 	title.Size, title.Position = UDim2.new(1, -10, 1, 0), UDim2.fromOffset(8, 0)
-	title.BackgroundTransparency, title.Text = 1, (isOwner and "panel owner" or "panel alt")
-	title.TextColor3, title.Font, title.TextSize = Color3.fromRGB(235, 238, 245), Enum.Font.GothamBold, 11
+	title.BackgroundTransparency, title.Text = 1, (isOwner and ("panel owner (" .. OwnerName .. ")") or ("panel alt (" .. LocalPlayer.Name .. ")"))
+	title.TextColor3, title.Font, title.TextSize = Color3.fromRGB(115, 175, 255), Enum.Font.GothamBold, 10
 	title.TextXAlignment, title.Parent = Enum.TextXAlignment.Left, titleBar
 
 	createLabeledRow(frame, "OwnerNameRow", 30, "Owner Name", OwnerName, "nhập tên owner...", function(raw, box)
@@ -2331,27 +2299,91 @@ local function buildMainGui()
 		applyOwnerNameChangeFromGui(raw)
 	end)
 
-	local contentY = 58
+	local contentY = 56
 	if isOwner then
-		local killFarmBtn = createButton(frame, "OwnerKillFarmButton", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, contentY), Color3.fromRGB(165, 50, 50), "Kill Farm: TẮT", Enum.Font.GothamBold, 11)
+		local mainToggleBtn = createButton(frame, "OwnerMainToggleBtn", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, contentY), Color3.fromRGB(165, 50, 50), "TẮT", Enum.Font.GothamBold, 12)
+		registerUiRefresh("action", function()
+			if isUnloaded or not mainToggleBtn or not mainToggleBtn.Parent then return end
+			if isKillFarm then
+				mainToggleBtn.Text, mainToggleBtn.BackgroundColor3 = "KILL FARM: BẬT", Color3.fromRGB(45, 170, 95)
+			elseif isButtonMode then
+				mainToggleBtn.Text, mainToggleBtn.BackgroundColor3 = "LÊN VỊ TRÍ (BẤM)", Color3.fromRGB(0, 140, 210)
+			elseif isActive then
+				mainToggleBtn.Text, mainToggleBtn.BackgroundColor3 = "BẬT", Color3.fromRGB(45, 170, 95)
+			else
+				mainToggleBtn.Text, mainToggleBtn.BackgroundColor3 = "TẮT", Color3.fromRGB(165, 50, 50)
+			end
+		end)
+		mainToggleBtn.MouseButton1Click:Connect(function()
+			if isUnloaded then return end
+			if isButtonMode then
+				goUpToPlatform()
+			else
+				isActive = not isActive
+				callUiRefresh("action")
+				if isActive then goUpToPlatform() else goBackToOrigin() end
+			end
+		end)
+
+		local modeBtn = createButton(frame, "OwnerModeCheckBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, contentY + 32), Color3.fromRGB(40, 43, 52), "[] Chế độ Nút bấm", Enum.Font.GothamSemibold, 10)
+		modeBtn.MouseButton1Click:Connect(function()
+			if isUnloaded then return end
+			isButtonMode = not isButtonMode
+			modeBtn.Text = isButtonMode and "[✓] Chế độ Nút bấm" or "[] Chế độ Nút bấm"
+			modeBtn.BackgroundColor3 = isButtonMode and Color3.fromRGB(60, 95, 140) or Color3.fromRGB(40, 43, 52)
+			callUiRefresh("action")
+		end)
+
+		local openAltBtn = createButton(frame, "OwnerOpenAltPanelBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, contentY + 58), Color3.fromRGB(130, 85, 25), showAltSubPanel and "ẨN PANEL ALT" or "MỞ PANEL ALT", Enum.Font.GothamBold, 10)
+		openAltBtn.MouseButton1Click:Connect(function()
+			if isUnloaded then return end
+			manualAltPanelOpen = not manualAltPanelOpen
+			rebuildAllGuis()
+		end)
+
+		local saveListBtn = createButton(frame, "OwnerSaveListBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, contentY + 84), Color3.fromRGB(95, 65, 150), "LƯU VỊ TRÍ (LIST)", Enum.Font.GothamBold, 10)
+		saveListBtn.MouseButton1Click:Connect(function() if not isUnloaded then setPointOnly() end end)
+
+		local killFarmBtn = createButton(frame, "OwnerKillFarmBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, contentY + 110), Color3.fromRGB(40, 43, 52), "[] Kill Farm", Enum.Font.GothamBold, 10)
 		registerUiRefresh("action", function()
 			if isUnloaded or not killFarmBtn or not killFarmBtn.Parent then return end
-			killFarmBtn.Text = isKillFarm and "Kill Farm: BẬT" or "Kill Farm: TẮT"
-			killFarmBtn.BackgroundColor3 = isKillFarm and Color3.fromRGB(45, 170, 95) or Color3.fromRGB(165, 50, 50)
+			killFarmBtn.Text = isKillFarm and "[✓] Kill Farm" or "[] Kill Farm"
+			killFarmBtn.BackgroundColor3 = isKillFarm and Color3.fromRGB(45, 145, 90) or Color3.fromRGB(40, 43, 52)
 		end)
 		killFarmBtn.MouseButton1Click:Connect(function() if not isUnloaded then toggleKillFarm(not isKillFarm) end end)
 
-		local setPosBtn = createButton(frame, "OwnerSetPointButton", UDim2.new(0.5, -10, 0, 24), UDim2.fromOffset(8, contentY + 30), Color3.fromRGB(45, 120, 170), "Set Vị Trí", Enum.Font.GothamBold, 10)
-		local delPosBtn = createButton(frame, "OwnerDeletePointButton", UDim2.new(0.5, -10, 0, 24), UDim2.new(0.5, 2, 0, contentY + 30), Color3.fromRGB(155, 60, 60), "Xóa Pos", Enum.Font.GothamBold, 10)
-		setPosBtn.MouseButton1Click:Connect(function() if not isUnloaded then setPointOnly() end end)
-		delPosBtn.MouseButton1Click:Connect(function() if not isUnloaded then deleteSelectedPoint() end end)
+		local tweenBox = createLabeledRow(frame, "OwnerTweenRow", contentY + 138, "Tween Speed", tostring(TWEEN_SPEED), "200", function(raw, box)
+			local n = tonumber(raw); if n and n > 0 then TWEEN_SPEED = n; saveConfig() end; box.Text = tostring(TWEEN_SPEED)
+		end)
+		local dodgeBox = createLabeledRow(frame, "OwnerDodgeRow", contentY + 162, "Dodge Tween", tostring(DODGE_SPEED), "370", function(raw, box)
+			local n = tonumber(raw); if n and n > 0 then DODGE_SPEED = n; saveConfig() end; box.Text = tostring(DODGE_SPEED)
+		end)
+		local baseYBox = createLabeledRow(frame, "OwnerBaseYRow", contentY + 186, "Base Y", tonumber(customBaseY) and tostring(tonumber(customBaseY)) or "", "400", function(raw, box)
+			if raw == "" then customBaseY = nil; saveConfig(); box.Text = ""; return end
+			local n = tonumber(raw); if n then customBaseY = n; autoBaseYEnabled = true; saveConfig(); callUiRefresh("autoBaseY") end
+			box.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
+		end)
+
+		local autoBaseYBtn = createButton(frame, "OwnerAutoBaseYBtn", UDim2.new(1, -16, 0, 20), UDim2.fromOffset(8, contentY + 212), Color3.fromRGB(32, 110, 120), "", Enum.Font.GothamBold, 9)
+		bindToggleButton(autoBaseYBtn, "autoBaseY", function() return autoBaseYEnabled end, "[✓] Base Y (BẬT)", "[] Base Y (TẮT)", Color3.fromRGB(32, 110, 120), Color3.fromRGB(40, 43, 52))
+		autoBaseYBtn.MouseButton1Click:Connect(function() if not isUnloaded then setAutoBaseYState(not autoBaseYEnabled) end end)
+
+		local scanBtn = createButton(frame, "OwnerScanBtn", UDim2.new(1, -16, 0, 20), UDim2.fromOffset(8, contentY + 235), Color3.fromRGB(145, 50, 50), "", Enum.Font.GothamBold, 9)
+		bindToggleButton(scanBtn, "scan", function() return scanObstacleEnabled end, "[✓] Quét vật cản: BẬT", "[] Quét vật cản: TẮT", Color3.fromRGB(45, 125, 95), Color3.fromRGB(145, 50, 50))
+		scanBtn.MouseButton1Click:Connect(function() if not isUnloaded then setScanObstacleState(not scanObstacleEnabled) end end)
+
+		local listHint = Instance.new("TextLabel")
+		listHint.Size, listHint.Position = UDim2.new(1, -16, 0, 14), UDim2.fromOffset(8, contentY + 258)
+		listHint.BackgroundTransparency, listHint.Text = 1, "Danh sách vị trí đã lưu (chọn 1 vị trí):"
+		listHint.TextColor3, listHint.Font, listHint.TextSize = Color3.fromRGB(185, 192, 208), Enum.Font.GothamSemibold, 8
+		listHint.TextXAlignment, listHint.Parent = Enum.TextXAlignment.Left, frame
 
 		local listScroll = Instance.new("ScrollingFrame")
-		listScroll.Name, listScroll.Size, listScroll.Position = "SavedPosList", UDim2.new(1, -16, 0, 88), UDim2.fromOffset(8, contentY + 58)
-		listScroll.BackgroundColor3, listScroll.BorderSizePixel, listScroll.ScrollBarThickness = Color3.fromRGB(30, 33, 41), 0, 4
+		listScroll.Name, listScroll.Size, listScroll.Position = "SavedPosList", UDim2.new(1, -16, 0, 56), UDim2.fromOffset(8, contentY + 273)
+		listScroll.BackgroundColor3, listScroll.BorderSizePixel, listScroll.ScrollBarThickness = Color3.fromRGB(30, 33, 41), 0, 3
 		listScroll.CanvasSize, listScroll.Parent = UDim2.fromOffset(0, 0), frame
-		Instance.new("UICorner", listScroll).CornerRadius = UDim.new(0, 6)
-		local listLayout = Instance.new("UIListLayout"); listLayout.Padding, listLayout.Parent = UDim.new(0, 3), listScroll
+		Instance.new("UICorner", listScroll).CornerRadius = UDim.new(0, 5)
+		local listLayout = Instance.new("UIListLayout"); listLayout.Padding, listLayout.Parent = UDim.new(0, 2), listScroll
 
 		local function refreshOwnerList()
 			if isUnloaded or not listScroll or not listScroll.Parent then return end
@@ -2360,11 +2392,11 @@ local function buildMainGui()
 				local sel = (idx == selectedListIndex)
 				local p = item.pos
 				local rowBtn = Instance.new("TextButton")
-				rowBtn.Size = UDim2.new(1, -6, 0, 20)
-				rowBtn.BackgroundColor3 = sel and Color3.fromRGB(55, 115, 175) or Color3.fromRGB(42, 46, 58)
-				rowBtn.Text = string.format("%s (%d, %d, %d)", item.label, math.round(p.X), math.round(p.Y), math.round(p.Z))
+				rowBtn.Size = UDim2.new(1, -4, 0, 18)
+				rowBtn.BackgroundColor3 = sel and Color3.fromRGB(45, 125, 195) or Color3.fromRGB(42, 46, 58)
+				rowBtn.Text = string.format("%s %s: (%d, %d, %d)", sel and "[✓]" or "", item.label, math.round(p.X), math.round(p.Y), math.round(p.Z))
 				rowBtn.TextColor3, rowBtn.Font, rowBtn.TextSize = Color3.fromRGB(240, 244, 255), Enum.Font.GothamSemibold, 9
-				rowBtn.Parent = listScroll
+				rowBtn.TextXAlignment, rowBtn.Parent = Enum.TextXAlignment.Left, listScroll
 				Instance.new("UICorner", rowBtn).CornerRadius = UDim.new(0, 4)
 				rowBtn.MouseButton1Click:Connect(function()
 					if isUnloaded then return end
@@ -2372,15 +2404,15 @@ local function buildMainGui()
 					refreshOwnerList()
 				end)
 			end
-			listScroll.CanvasSize = UDim2.fromOffset(0, math.max(#savedPositionList * 23, 24))
+			listScroll.CanvasSize = UDim2.fromOffset(0, math.max(#savedPositionList * 20, 20))
 		end
 		registerUiRefresh("ownerList", refreshOwnerList)
 		refreshOwnerList()
 
-		local callSymBox = createLabeledRow(frame, "CallSymbolRow", contentY + 150, "Ký hiệu gọi", callSymbolInput, "vd: a hoặc all...", function(raw, box)
+		local callSymBox = createLabeledRow(frame, "CallSymbolRow", contentY + 334, "Ký hiệu gọi", callSymbolInput, "nhập ký hiệu...", function(raw, box)
 			callSymbolInput = raw:gsub(":", ""); box.Text = callSymbolInput
 		end)
-		local callAltBtn = createButton(frame, "OwnerCallAltButton", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, contentY + 178), Color3.fromRGB(45, 145, 105), "Gọi Alt Tới Pos Chọn", Enum.Font.GothamBold, 10)
+		local callAltBtn = createButton(frame, "OwnerCallAltButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, contentY + 360), Color3.fromRGB(45, 145, 105), "GỌI VỊ TRÍ + KÝ HIỆU", Enum.Font.GothamBold, 9)
 		callAltBtn.MouseButton1Click:Connect(function()
 			if isUnloaded or not isOwner then return end
 			if not selectedListIndex or not savedPositionList[selectedListIndex] then setPointOnly() end
@@ -2389,15 +2421,35 @@ local function buildMainGui()
 			end
 		end)
 
-		local nextY = populateAltControls(frame, contentY + 208, false)
-		createAntiAfkToggleButton(frame, "OwnerAntiAfkButton", UDim2.fromOffset(8, nextY + 2))
+		local delPosBtn = createButton(frame, "OwnerDeletePointButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, contentY + 385), Color3.fromRGB(155, 50, 55), "XÓA VỊ TRÍ ĐANG CHỌN", Enum.Font.GothamBold, 9)
+		delPosBtn.MouseButton1Click:Connect(function() if not isUnloaded then deleteSelectedPoint() end end)
+
+		local bottomY = contentY + 412
+		if showAltSubPanel then
+			bottomY = populateAltControls(frame, bottomY, false) + 4
+		end
+
+		createAntiAfkToggleButton(frame, "OwnerAntiAfkButton", UDim2.fromOffset(8, bottomY))
+
+		local updateBtn = createButton(frame, "OwnerUpdateBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, bottomY + 26), Color3.fromRGB(42, 118, 175), "UPDATE", Enum.Font.GothamBold, 9)
+		updateBtn.MouseButton1Click:Connect(function()
+			if not isUnloaded then saveConfig(); rebuildAllGuis() end
+		end)
+
+		local unloadBtn = createButton(frame, "UnloadButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, bottomY + 51), Color3.fromRGB(155, 45, 50), "UNLOAD", Enum.Font.GothamBold, 9)
+		unloadBtn.MouseButton1Click:Connect(function() unloadScript() end)
+
+		registerUiRefresh("altInputs", function()
+			if isUnloaded then return end
+			tweenBox.Text, dodgeBox.Text = tostring(TWEEN_SPEED), tostring(DODGE_SPEED)
+			baseYBox.Text = tonumber(customBaseY) and tostring(tonumber(customBaseY)) or ""
+		end)
 	else
 		local nextY = populateAltControls(frame, contentY, true)
 		createAntiAfkToggleButton(frame, "AltAntiAfkButton", UDim2.fromOffset(8, nextY + 2))
+		local unloadBtn = createButton(frame, "UnloadButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, nextY + 27), Color3.fromRGB(155, 45, 50), "UNLOAD", Enum.Font.GothamBold, 9)
+		unloadBtn.MouseButton1Click:Connect(function() unloadScript() end)
 	end
-
-	local unloadBtn = createButton(frame, "UnloadButton", UDim2.new(1, -16, 0, 22), UDim2.new(0, 8, 1, -28), Color3.fromRGB(130, 40, 45), "UNLOAD", Enum.Font.GothamBold, 10)
-	unloadBtn.MouseButton1Click:Connect(function() unloadScript() end)
 
 	for k in pairs(uiRefreshLists) do callUiRefresh(k) end
 end
@@ -2412,7 +2464,7 @@ local function buildMapBreakGui()
 	mapBreakGui = gui
 
 	local frame = Instance.new("Frame")
-	frame.Name, frame.Size, frame.Position = "MapBreakPanel", UDim2.fromOffset(238, 434), UDim2.fromOffset(mbGuiPos.x, mbGuiPos.y)
+	frame.Name, frame.Size, frame.Position = "MapBreakPanel", UDim2.fromOffset(224, 436), UDim2.fromOffset(mbGuiPos.x, mbGuiPos.y)
 	frame.BackgroundColor3, frame.BorderSizePixel = Color3.fromRGB(22, 25, 33), 0
 	frame.Active, frame.Draggable, frame.Parent = true, true, gui
 	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
@@ -2423,23 +2475,23 @@ local function buildMapBreakGui()
 	end)
 
 	local titleBar = Instance.new("Frame")
-	titleBar.Size, titleBar.BackgroundColor3, titleBar.BorderSizePixel, titleBar.Parent = UDim2.new(1, 0, 0, 26), Color3.fromRGB(32, 37, 49), 0, frame
+	titleBar.Size, titleBar.BackgroundColor3, titleBar.BorderSizePixel, titleBar.Parent = UDim2.new(1, 0, 0, 24), Color3.fromRGB(28, 32, 42), 0, frame
 	Instance.new("UICorner", titleBar).CornerRadius = UDim.new(0, 8)
 
 	local title = Instance.new("TextLabel")
 	title.Size, title.Position = UDim2.new(1, -10, 1, 0), UDim2.fromOffset(8, 0)
-	title.BackgroundTransparency, title.Text = 1, "MAP BREAK"
-	title.TextColor3, title.Font, title.TextSize = Color3.fromRGB(238, 242, 250), Enum.Font.GothamBold, 11
+	title.BackgroundTransparency, title.Text = 1, "MAP BREAK • VÙNG & ORBIT"
+	title.TextColor3, title.Font, title.TextSize = Color3.fromRGB(115, 175, 255), Enum.Font.GothamBold, 9
 	title.TextXAlignment, title.Parent = Enum.TextXAlignment.Left, titleBar
 
-	local modeBtn = createButton(frame, "MbModeBtn", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 32), Color3.fromRGB(45, 110, 165), "", Enum.Font.GothamBold, 10)
+	local modeBtn = createButton(frame, "MbModeBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 28), Color3.fromRGB(45, 110, 165), "", Enum.Font.GothamBold, 9)
 	registerUiRefresh("mbRegionMode", function()
 		if isUnloaded or not modeBtn or not modeBtn.Parent then return end
 		if mbCfg.regionMode then
-			modeBtn.Text = "Chế độ: QUÉT VÙNG 2 GÓC"
+			modeBtn.Text = "[✓] Chế độ Chọn vùng: BẬT"
 			modeBtn.BackgroundColor3 = Color3.fromRGB(40, 135, 195)
 		else
-			modeBtn.Text = "Chế độ: XOAY TÂM (ORBIT)"
+			modeBtn.Text = "[] Chế độ Chọn vùng: TẮT (ORBIT)"
 			modeBtn.BackgroundColor3 = Color3.fromRGB(65, 85, 125)
 		end
 	end)
@@ -2447,19 +2499,18 @@ local function buildMapBreakGui()
 		if not isUnloaded then setMbRegionMode(not mbCfg.regionMode) end
 	end)
 
-	local pt1Btn = createButton(frame, "MbPt1Btn", UDim2.new(0.5, -10, 0, 22), UDim2.fromOffset(8, 60), Color3.fromRGB(45, 130, 105), "Đặt Vùng 1", Enum.Font.GothamBold, 10)
-	local pt2Btn = createButton(frame, "MbPt2Btn", UDim2.new(0.5, -10, 0, 22), UDim2.new(0.5, 2, 0, 60), Color3.fromRGB(50, 110, 175), "Đặt Vùng 2", Enum.Font.GothamBold, 10)
+	local pt1Btn = createButton(frame, "MbPt1Btn", UDim2.new(0.32, -4, 0, 20), UDim2.fromOffset(8, 54), Color3.fromRGB(45, 130, 105), "VÙNG 1", Enum.Font.GothamBold, 8)
+	local pt2Btn = createButton(frame, "MbPt2Btn", UDim2.new(0.32, -4, 0, 20), UDim2.new(0.34, 0, 0, 54), Color3.fromRGB(50, 110, 175), "VÙNG 2", Enum.Font.GothamBold, 8)
+	local clearPtBtn = createButton(frame, "MbClearPtBtn", UDim2.new(0.34, -6, 0, 20), UDim2.new(0.66, 0, 0, 54), Color3.fromRGB(145, 50, 55), "XÓA VÙNG", Enum.Font.GothamBold, 8)
 	pt1Btn.MouseButton1Click:Connect(function() if not isUnloaded then setMbRegionPoint(1) end end)
 	pt2Btn.MouseButton1Click:Connect(function() if not isUnloaded then setMbRegionPoint(2) end end)
-
-	local clearPtBtn = createButton(frame, "MbClearPtBtn", UDim2.new(1, -16, 0, 20), UDim2.fromOffset(8, 85), Color3.fromRGB(115, 55, 60), "Xóa Vùng 1 & 2", Enum.Font.GothamBold, 9)
 	clearPtBtn.MouseButton1Click:Connect(function() if not isUnloaded then clearMbRegionPoints() end end)
 
 	local regInfoLbl = Instance.new("TextLabel")
-	regInfoLbl.Name, regInfoLbl.Size, regInfoLbl.Position = "MbRegionInfo", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 108)
+	regInfoLbl.Name, regInfoLbl.Size, regInfoLbl.Position = "MbRegionInfo", UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 78)
 	regInfoLbl.BackgroundColor3, regInfoLbl.TextWrapped = Color3.fromRGB(30, 34, 44), true
-	regInfoLbl.TextColor3, regInfoLbl.Font, regInfoLbl.TextSize, regInfoLbl.Parent = Color3.fromRGB(190, 200, 220), Enum.Font.GothamSemibold, 9, frame
-	Instance.new("UICorner", regInfoLbl).CornerRadius = UDim.new(0, 5)
+	regInfoLbl.TextColor3, regInfoLbl.Font, regInfoLbl.TextSize, regInfoLbl.Parent = Color3.fromRGB(190, 200, 220), Enum.Font.GothamSemibold, 8, frame
+	Instance.new("UICorner", regInfoLbl).CornerRadius = UDim.new(0, 4)
 
 	registerUiRefresh("mbRegionInfo", function()
 		if isUnloaded or not regInfoLbl or not regInfoLbl.Parent then return end
@@ -2469,68 +2520,76 @@ local function buildMapBreakGui()
 		if mbCfg.point1 and mbCfg.point2 then
 			local dx = math.round(math.abs(mbCfg.point1.X - mbCfg.point2.X))
 			local dz = math.round(math.abs(mbCfg.point1.Z - mbCfg.point2.Z))
-			dimStr = string.format(" | Rộng X:%d Sâu Z:%d", dx, dz)
+			dimStr = string.format("\nRộng X:%d | Sâu Z:%d", dx, dz)
 		end
-		regInfoLbl.Text = string.format("V1: %s | V2: %s%s", p1Str, p2Str, dimStr)
+		regInfoLbl.Text = string.format("V1:%s V2:%s%s", p1Str, p2Str, dimStr)
 	end)
 
-	local regSpdBox = createLabeledRow(frame, "MbRegSpdRow", 140, "Tốc độ Vùng", tostring(mbCfg.regionSpeed), "150", function(raw, box)
-		local n = tonumber(raw); if n and n > 0 then mbCfg.regionSpeed = n; saveMapBreakConfig() end; box.Text = tostring(mbCfg.regionSpeed)
-	end)
-	local regThickBox = createLabeledRow(frame, "MbRegThickRow", 166, "Bước quét (studs)", tostring(mbCfg.regionThickness), "14", function(raw, box)
-		local n = tonumber(raw); if n and n >= 1 then mbCfg.regionThickness = n; saveMapBreakConfig() end; box.Text = tostring(mbCfg.regionThickness)
-	end)
-	local regRepBox = createLabeledRow(frame, "MbRegRepRow", 192, "Số tầng quét", tostring(mbCfg.regionRepeatCount), "2", function(raw, box)
-		local n = tonumber(raw); if n and n >= 1 then mbCfg.regionRepeatCount = math.floor(n); saveMapBreakConfig() end; box.Text = tostring(mbCfg.regionRepeatCount)
-	end)
+	local centerLbl = Instance.new("TextLabel")
+	centerLbl.Name, centerLbl.Size, centerLbl.Position = "MbCenterLbl", UDim2.new(1, -16, 0, 16), UDim2.fromOffset(8, 105)
+	centerLbl.BackgroundColor3, centerLbl.TextColor3, centerLbl.Font, centerLbl.TextSize, centerLbl.Parent = Color3.fromRGB(30, 34, 44), Color3.fromRGB(185, 195, 215), Enum.Font.GothamSemibold, 8, frame
+	Instance.new("UICorner", centerLbl).CornerRadius = UDim.new(0, 4)
 
-	local dropBox = createLabeledRow(frame, "MbDropRow", 218, "Hạ chân (studs)", tostring(mbCfg.footDropStuds), "0", function(raw, box)
+	local setCtrBtn = createButton(frame, "MbSetCenterBtn", UDim2.new(1, -16, 0, 20), UDim2.fromOffset(8, 124), Color3.fromRGB(48, 86, 138), "SET TÂM ORBIT (TÍNH TỪ CHÂN)", Enum.Font.GothamBold, 8)
+	setCtrBtn.MouseButton1Click:Connect(function() if not isUnloaded then setMbCenterFromFeet() end end)
+
+	local dropBox = createLabeledRow(frame, "MbDropRow", 148, "Từ chân xuống (-studs)", tostring(mbCfg.footDropStuds), "0", function(raw, box)
 		local n = tonumber(raw); if n and n >= 0 then mbCfg.footDropStuds = n; saveMapBreakConfig(); refreshMapBreakVisuals() end; box.Text = tostring(mbCfg.footDropStuds)
 	end)
-	local stepYBox = createLabeledRow(frame, "MbStepYRow", 244, "Nâng tầng Y", tostring(mbCfg.climbStepStuds), "10", function(raw, box)
-		local n = tonumber(raw); if n then mbCfg.climbStepStuds = n; saveMapBreakConfig() end; box.Text = tostring(mbCfg.climbStepStuds)
+	local regSpdBox = createLabeledRow(frame, "MbRegSpdRow", 172, "Tốc độ quét vùng", tostring(mbCfg.regionSpeed), "400", function(raw, box)
+		local n = tonumber(raw); if n and n > 0 then mbCfg.regionSpeed = n; saveMapBreakConfig() end; box.Text = tostring(mbCfg.regionSpeed)
 	end)
-	local orbitSpdBox = createLabeledRow(frame, "MbOrbitSpdRow", 270, "Tốc độ Xoay", tostring(mbCfg.orbitSpeed), "140", function(raw, box)
+	local regThickBox = createLabeledRow(frame, "MbRegThickRow", 196, "Độ dày luồng quét", tostring(mbCfg.regionThickness), "5", function(raw, box)
+		local n = tonumber(raw); if n and n >= 1 then mbCfg.regionThickness = n; saveMapBreakConfig() end; box.Text = tostring(mbCfg.regionThickness)
+	end)
+	local regRepBox = createLabeledRow(frame, "MbRegRepRow", 220, "Số lần lặp lại vùng", tostring(mbCfg.regionRepeatCount), "10", function(raw, box)
+		local n = tonumber(raw); if n and n >= 1 then mbCfg.regionRepeatCount = math.floor(n); saveMapBreakConfig() end; box.Text = tostring(mbCfg.regionRepeatCount)
+	end)
+	local orbitSpdBox = createLabeledRow(frame, "MbOrbitSpdRow", 244, "Orbit Speed", tostring(mbCfg.orbitSpeed), "2000", function(raw, box)
 		local n = tonumber(raw); if n and n > 0 then mbCfg.orbitSpeed = n; saveMapBreakConfig() end; box.Text = tostring(mbCfg.orbitSpeed)
 	end)
-	local maxRadBox = createLabeledRow(frame, "MbMaxRadRow", 296, "Bán kính Xoay", tostring(mbCfg.maxRadius), "180", function(raw, box)
+	local maxRadBox = createLabeledRow(frame, "MbMaxRadRow", 268, "Bán kính tối đa", tostring(mbCfg.maxRadius), "50", function(raw, box)
 		local n = tonumber(raw); if n and n >= 5 then mbCfg.maxRadius = n; saveMapBreakConfig(); refreshMapBreakVisuals() end; box.Text = tostring(mbCfg.maxRadius)
 	end)
+	local stepYBox = createLabeledRow(frame, "MbStepYRow", 292, "Mức tăng Y (+studs)", tostring(mbCfg.climbStepStuds), "5", function(raw, box)
+		local n = tonumber(raw); if n then mbCfg.climbStepStuds = n; saveMapBreakConfig() end; box.Text = tostring(mbCfg.climbStepStuds)
+	end)
+	local stepsBox = createLabeledRow(frame, "MbStepsRow", 316, "Số lần lên (Orbit)", tostring(mbCfg.maxClimbSteps), "5", function(raw, box)
+		local n = tonumber(raw); if n and n >= 1 then mbCfg.maxClimbSteps = math.floor(n); saveMapBreakConfig() end; box.Text = tostring(mbCfg.maxClimbSteps)
+	end)
 
-	local setCtrBtn = createButton(frame, "MbSetCenterBtn", UDim2.new(0.5, -10, 0, 22), UDim2.fromOffset(8, 324), Color3.fromRGB(55, 95, 145), "Đặt Tâm Xoay", Enum.Font.GothamBold, 9)
-	local runBtn = createButton(frame, "MbStartBtn", UDim2.new(0.5, -10, 0, 22), UDim2.new(0.5, 2, 0, 324), Color3.fromRGB(45, 165, 95), "BẮT ĐẦU", Enum.Font.GothamBold, 10)
-	setCtrBtn.MouseButton1Click:Connect(function() if not isUnloaded then setMbCenterFromFeet() end end)
+	local runBtn = createButton(frame, "MbStartBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 342), Color3.fromRGB(45, 165, 95), "START BREAK THEO VÙNG", Enum.Font.GothamBold, 9)
 	runBtn.MouseButton1Click:Connect(function() if not isUnloaded then startMapBreak() end end)
 
-	local stopBtn = createButton(frame, "MbStopBtn", UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 350), Color3.fromRGB(185, 45, 50), "STOP KHẨN CẤP", Enum.Font.GothamBold, 11)
+	local stopBtn = createButton(frame, "MbStopBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 367), Color3.fromRGB(185, 45, 50), "STOP KHẨN CẤP", Enum.Font.GothamBold, 9)
 	stopBtn.MouseButton1Click:Connect(function() stopMapBreakEmergency() end)
 
 	local statusLbl = Instance.new("TextLabel")
-	statusLbl.Name, statusLbl.Size, statusLbl.Position = "MbStatusLbl", UDim2.new(1, -16, 0, 20), UDim2.fromOffset(8, 380)
-	statusLbl.BackgroundColor3, statusLbl.Text = Color3.fromRGB(30, 33, 42), "Trạng thái: Sẵn sàng"
-	statusLbl.TextColor3, statusLbl.Font, statusLbl.TextSize, statusLbl.Parent = Color3.fromRGB(185, 195, 215), Enum.Font.GothamBold, 9, frame
-	Instance.new("UICorner", statusLbl).CornerRadius = UDim.new(0, 5)
+	statusLbl.Name, statusLbl.Size, statusLbl.Position = "MbStatusLbl", UDim2.new(1, -16, 0, 32), UDim2.fromOffset(8, 394)
+	statusLbl.BackgroundTransparency, statusLbl.TextWrapped = 1, true
+	statusLbl.Text = "Quét từ Vùng 1 • Tính từ chân (-studs)\nChia nhỏ điểm chống skip • Lưu MapBreakTool_Config.json"
+	statusLbl.TextColor3, statusLbl.Font, statusLbl.TextSize, statusLbl.Parent = Color3.fromRGB(165, 175, 195), Enum.Font.GothamSemibold, 8, frame
 
 	registerUiRefresh("mbStatus", function()
-		if isUnloaded or not statusLbl or not statusLbl.Parent then return end
-		if mbRunning then
-			statusLbl.Text = mbCfg.regionMode and "Trạng thái: Đang quét vùng..." or "Trạng thái: Đang xoay tâm..."
-			statusLbl.TextColor3 = Color3.fromRGB(120, 240, 170)
-		else
-			statusLbl.Text = "Trạng thái: Đã dừng / Sẵn sàng"
-			statusLbl.TextColor3 = Color3.fromRGB(190, 200, 220)
+		if isUnloaded or not centerLbl or not centerLbl.Parent then return end
+		local c = mbCfg.centerPos
+		centerLbl.Text = c and string.format("Tâm Orbit: (%d, %d, %d)", math.round(c.X), math.round(c.Y), math.round(c.Z)) or "Tâm Orbit: (chưa đặt)"
+		if runBtn and runBtn.Parent then
+			runBtn.Text = mbRunning and "ĐANG CHẠY BREAK..." or (mbCfg.regionMode and "START BREAK THEO VÙNG" or "START BREAK ORBIT")
 		end
 	end)
 
 	registerUiRefresh("mbCenter", function()
 		if isUnloaded then return end
+		dropBox.Text = tostring(mbCfg.footDropStuds)
 		regSpdBox.Text = tostring(mbCfg.regionSpeed)
 		regThickBox.Text = tostring(mbCfg.regionThickness)
 		regRepBox.Text = tostring(mbCfg.regionRepeatCount)
-		dropBox.Text = tostring(mbCfg.footDropStuds)
-		stepYBox.Text = tostring(mbCfg.climbStepStuds)
 		orbitSpdBox.Text = tostring(mbCfg.orbitSpeed)
 		maxRadBox.Text = tostring(mbCfg.maxRadius)
+		stepYBox.Text = tostring(mbCfg.climbStepStuds)
+		stepsBox.Text = tostring(mbCfg.maxClimbSteps)
+		callUiRefresh("mbStatus")
 	end)
 
 	callUiRefresh("mbRegionMode")

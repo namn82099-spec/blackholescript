@@ -55,7 +55,7 @@ local function sanitizePosTable(t, fallback)
 end
 
 local memorySpeedConfig = {
-	ownerName = nil,
+	ownerName = DEFAULT_OWNER_NAME,
 	tweenSpeed = 200, dodgeSpeed = 370,
 	autoBaseY = false, baseY = nil, scanObstacle = true, altSymbol = "",
 	altIsLeaderButtonEnabled = false,
@@ -66,21 +66,32 @@ local memorySpeedConfig = {
 	mbGuiPos = sanitizePosTable(DEFAULT_MB_GUI_POS, DEFAULT_MB_GUI_POS),
 }
 
+local function getAccountConfigFile()
+	local uid = LocalPlayer and tonumber(LocalPlayer.UserId) or 0
+	return "SkyPlatform_Acc_" .. tostring(uid) .. ".json"
+end
+
+local function readJsonFileSafe(fname)
+	if not canReadFile() or not fname or fname == "" then return nil end
+	local okE, exists = pcall(isfile, fname)
+	if not okE or not exists then return nil end
+	local okR, raw = pcall(readfile, fname)
+	if not okR or typeof(raw) ~= "string" or #raw == 0 then return nil end
+	local okD, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+	if okD and typeof(decoded) == "table" then
+		return decoded
+	end
+	return nil
+end
+
 local function readSavedOwnerName()
 	if typeof(memorySpeedConfig.ownerName) == "string" and trimStr(memorySpeedConfig.ownerName) ~= "" then
 		return trimStr(memorySpeedConfig.ownerName)
 	end
-	if not canReadFile() then return DEFAULT_OWNER_NAME end
-	for _, fname in ipairs({ OWNER_SETTINGS_FILE, SETTINGS_FILE }) do
-		local okE, exists = pcall(isfile, fname)
-		if okE and exists then
-			local okR, raw = pcall(readfile, fname)
-			if okR and typeof(raw) == "string" and #raw > 0 then
-				local okD, d = pcall(HttpService.JSONDecode, HttpService, raw)
-				if okD and typeof(d) == "table" and typeof(d.ownerName) == "string" and trimStr(d.ownerName) ~= "" then
-					return trimStr(d.ownerName)
-				end
-			end
+	for _, fname in ipairs({ getAccountConfigFile(), OWNER_SETTINGS_FILE, SETTINGS_FILE }) do
+		local d = readJsonFileSafe(fname)
+		if d and typeof(d.ownerName) == "string" and trimStr(d.ownerName) ~= "" then
+			return trimStr(d.ownerName)
 		end
 	end
 	return DEFAULT_OWNER_NAME
@@ -91,9 +102,11 @@ local OwnerName = readSavedOwnerName()
 local function isLocalPlayerOwner()
 	local target = normStr(OwnerName)
 	if target == "" then return false end
-	if normStr(LocalPlayer.Name) == target then return true end
-	if LocalPlayer.DisplayName and LocalPlayer.DisplayName ~= "" and normStr(LocalPlayer.DisplayName) == target then
-		return true
+	if LocalPlayer then
+		if normStr(LocalPlayer.Name) == target then return true end
+		if LocalPlayer.DisplayName and LocalPlayer.DisplayName ~= "" and normStr(LocalPlayer.DisplayName) == target then
+			return true
+		end
 	end
 	return false
 end
@@ -269,16 +282,18 @@ end
 -- LƯU & ĐỌC DỮ LIỆU SKY PLATFORM + VỊ TRÍ GUI
 -- ==========================================
 local function captureCurrentGuiPositions()
+	local cam = workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(0, 0)
 	if mainFrameRef and mainFrameRef.Parent then
 		mainGuiPos = {
-			x = math.round(mainFrameRef.Position.X.Offset + mainFrameRef.Position.X.Scale * workspace.CurrentCamera.ViewportSize.X),
-			y = math.round(mainFrameRef.Position.Y.Offset + mainFrameRef.Position.Y.Scale * workspace.CurrentCamera.ViewportSize.Y),
+			x = math.round(mainFrameRef.Position.X.Offset + mainFrameRef.Position.X.Scale * vp.X),
+			y = math.round(mainFrameRef.Position.Y.Offset + mainFrameRef.Position.Y.Scale * vp.Y),
 		}
 	end
 	if mbFrameRef and mbFrameRef.Parent then
 		mbGuiPos = {
-			x = math.round(mbFrameRef.Position.X.Offset + mbFrameRef.Position.X.Scale * workspace.CurrentCamera.ViewportSize.X),
-			y = math.round(mbFrameRef.Position.Y.Offset + mbFrameRef.Position.Y.Scale * workspace.CurrentCamera.ViewportSize.Y),
+			x = math.round(mbFrameRef.Position.X.Offset + mbFrameRef.Position.X.Scale * vp.X),
+			y = math.round(mbFrameRef.Position.Y.Offset + mbFrameRef.Position.Y.Scale * vp.Y),
 		}
 	end
 end
@@ -365,53 +380,57 @@ local function syncConfigVars(fromMemory)
 	end
 end
 
-local function loadSavedConfig()
-	syncConfigVars(true)
-	local hasMemOwner = typeof(memorySpeedConfig.ownerName) == "string" and trimStr(memorySpeedConfig.ownerName) ~= ""
-	local cfgFile = isOwner and OWNER_SETTINGS_FILE or SETTINGS_FILE
-	if canReadFile() then
-		local okE, exists = pcall(isfile, cfgFile)
-		if okE and exists then
-			local okR, raw = pcall(readfile, cfgFile)
-			if okR and typeof(raw) == "string" and #raw > 0 then
-				local okD, d = pcall(HttpService.JSONDecode, HttpService, raw)
-				if okD and typeof(d) == "table" then
-					if not hasMemOwner and typeof(d.ownerName) == "string" and trimStr(d.ownerName) ~= "" then
-						OwnerName = trimStr(d.ownerName)
-					end
-					if tonumber(d.tweenSpeed) and tonumber(d.tweenSpeed) > 0 then TWEEN_SPEED = tonumber(d.tweenSpeed) end
-					if tonumber(d.dodgeSpeed) and tonumber(d.dodgeSpeed) > 0 then DODGE_SPEED = tonumber(d.dodgeSpeed) end
-					if typeof(d.autoBaseY) == "boolean" then autoBaseYEnabled = d.autoBaseY end
-					if tonumber(d.baseY) then customBaseY = tonumber(d.baseY) end
-					if typeof(d.scanObstacle) == "boolean" then scanObstacleEnabled = d.scanObstacle end
-					if typeof(d.altSymbol) == "string" then altSymbol = d.altSymbol end
-					if typeof(d.altIsLeaderButtonEnabled) == "boolean" then altIsLeaderButtonEnabled = d.altIsLeaderButtonEnabled end
-					if tonumber(d.delayR97) and tonumber(d.delayR97) >= 0 then delayR97 = tonumber(d.delayR97) end
-					if tonumber(d.delayGo97) and tonumber(d.delayGo97) >= 0 then delayGo97 = tonumber(d.delayGo97) end
-					if tonumber(d.delayRZero) and tonumber(d.delayRZero) >= 0 then delayRZero = tonumber(d.delayRZero) end
-					if tonumber(d.delayGoZero) and tonumber(d.delayGoZero) >= 0 then delayGoZero = tonumber(d.delayGoZero) end
-					if typeof(d.autoPressR97Enabled) == "boolean" then autoPressR97Enabled = d.autoPressR97Enabled end
-					if typeof(d.autoPressRZeroEnabled) == "boolean" then autoPressRZeroEnabled = d.autoPressRZeroEnabled end
-					if typeof(d.altFreezeEnabled) == "boolean" then altFreezeEnabled = d.altFreezeEnabled end
-					if typeof(d.antiAfkEnabled) == "boolean" then isAntiAfkEnabled = d.antiAfkEnabled end
-					if typeof(d.mainGuiPos) == "table" then
-						mainGuiPos = sanitizePosTable(d.mainGuiPos, DEFAULT_MAIN_GUI_POS)
-					end
-					if typeof(d.mbGuiPos) == "table" then
-						mbGuiPos = sanitizePosTable(d.mbGuiPos, DEFAULT_MB_GUI_POS)
-					end
-					if typeof(d.whitelist) == "table" then
-						commandWhitelist = {}
-						for _, v in ipairs(d.whitelist) do
-							if typeof(v) == "string" and trimStr(v) ~= "" then
-								addToWhitelistExact(v)
-							end
-						end
-					end
-				end
+local function applyDecodedConfigTable(d, allowOverrideOwnerFromFile)
+	if typeof(d) ~= "table" then return end
+	if allowOverrideOwnerFromFile and typeof(d.ownerName) == "string" and trimStr(d.ownerName) ~= "" then
+		OwnerName = trimStr(d.ownerName)
+	end
+	if tonumber(d.tweenSpeed) and tonumber(d.tweenSpeed) > 0 then TWEEN_SPEED = tonumber(d.tweenSpeed) end
+	if tonumber(d.dodgeSpeed) and tonumber(d.dodgeSpeed) > 0 then DODGE_SPEED = tonumber(d.dodgeSpeed) end
+	if typeof(d.autoBaseY) == "boolean" then autoBaseYEnabled = d.autoBaseY end
+	if tonumber(d.baseY) then customBaseY = tonumber(d.baseY) end
+	if typeof(d.scanObstacle) == "boolean" then scanObstacleEnabled = d.scanObstacle end
+	if typeof(d.altSymbol) == "string" then altSymbol = d.altSymbol end
+	if typeof(d.altIsLeaderButtonEnabled) == "boolean" then altIsLeaderButtonEnabled = d.altIsLeaderButtonEnabled end
+	if tonumber(d.delayR97) and tonumber(d.delayR97) >= 0 then delayR97 = tonumber(d.delayR97) end
+	if tonumber(d.delayGo97) and tonumber(d.delayGo97) >= 0 then delayGo97 = tonumber(d.delayGo97) end
+	if tonumber(d.delayRZero) and tonumber(d.delayRZero) >= 0 then delayRZero = tonumber(d.delayRZero) end
+	if tonumber(d.delayGoZero) and tonumber(d.delayGoZero) >= 0 then delayGoZero = tonumber(d.delayGoZero) end
+	if typeof(d.autoPressR97Enabled) == "boolean" then autoPressR97Enabled = d.autoPressR97Enabled end
+	if typeof(d.autoPressRZeroEnabled) == "boolean" then autoPressRZeroEnabled = d.autoPressRZeroEnabled end
+	if typeof(d.altFreezeEnabled) == "boolean" then altFreezeEnabled = d.altFreezeEnabled end
+	if typeof(d.antiAfkEnabled) == "boolean" then isAntiAfkEnabled = d.antiAfkEnabled end
+	if typeof(d.mainGuiPos) == "table" then
+		mainGuiPos = sanitizePosTable(d.mainGuiPos, DEFAULT_MAIN_GUI_POS)
+	end
+	if typeof(d.mbGuiPos) == "table" then
+		mbGuiPos = sanitizePosTable(d.mbGuiPos, DEFAULT_MB_GUI_POS)
+	end
+	if typeof(d.whitelist) == "table" then
+		commandWhitelist = {}
+		for _, v in ipairs(d.whitelist) do
+			if typeof(v) == "string" and trimStr(v) ~= "" then
+				addToWhitelistExact(v)
 			end
 		end
 	end
+end
+
+local function loadSavedConfig()
+	syncConfigVars(true)
+	local hasMemOwner = typeof(memorySpeedConfig.ownerName) == "string" and trimStr(memorySpeedConfig.ownerName) ~= ""
+	local accFile = getAccountConfigFile()
+	local accData = readJsonFileSafe(accFile)
+
+	if accData then
+		applyDecodedConfigTable(accData, not hasMemOwner)
+	else
+		local fallbackData = readJsonFileSafe(OWNER_SETTINGS_FILE) or readJsonFileSafe(SETTINGS_FILE)
+		if fallbackData then
+			applyDecodedConfigTable(fallbackData, not hasMemOwner)
+		end
+	end
+
 	isOwner = isLocalPlayerOwner()
 	role = isOwner and "owner" or "alt"
 	syncConfigVars(false)
@@ -436,9 +455,12 @@ local function saveConfig()
 	}
 	local encoded = HttpService:JSONEncode(payload)
 	pcall(function()
-		writefile(isOwner and OWNER_SETTINGS_FILE or SETTINGS_FILE, encoded)
-		writefile(OWNER_SETTINGS_FILE, encoded)
-		writefile(SETTINGS_FILE, encoded)
+		writefile(getAccountConfigFile(), encoded)
+		if isOwner then
+			writefile(OWNER_SETTINGS_FILE, encoded)
+		else
+			writefile(SETTINGS_FILE, encoded)
+		end
 	end)
 end
 
@@ -449,6 +471,7 @@ local function applyOwnerNameChange(newName)
 	if cleaned == "" then return false end
 	local matchedPlr = resolvePlayerByShortName(cleaned)
 	OwnerName = matchedPlr and matchedPlr.Name or cleaned
+	memorySpeedConfig.ownerName = OwnerName
 	isOwner = isLocalPlayerOwner()
 	role = isOwner and "owner" or "alt"
 	saveConfig()
@@ -466,7 +489,7 @@ local ANTI_TAG_MAP = {
 	basey = "base_y", toggle_scan = "toggle scan", ena_lowreset = "ena lowreset",
 	lowreset = "low_reset", cmd_ta = "cmd ta", cmd_tv = "cmd tv",
 	whitelistadd = "wl add", whitelistdel = "wl del", whitelist = "wl list",
-	setown = "set_own", reset = "re_set", platform = "plat_form",
+	setown = "set_own", reset = "re_set", platform = "plat_form", antiafk = "anti_afk",
 }
 
 local function antiTagText(text)
@@ -1381,11 +1404,11 @@ end
 local function announceCommands(isEN)
 	if not isAltReplyLeader() then return end
 	local lines = isEN and {
-		"Commands: re, stop, tspeed:{num}, dspeed:{num}, autobase_y, basey:{num}, toggle_scan, tfreeze",
+		"Commands: re, stop, tspeed:{num}, dspeed:{num}, autobase_y, basey:{num}, toggle_scan, tfreeze, antiafk",
 		"More: r97:{s}, go97:{s}, r0:{s}, go0:{s}, tr97, tr0, ena_lowreset, go, upd, cmd_ta, cmd_tv",
 		"Whitelist & Owner: whitelistadd:{name}, whitelistdel:{name}, whitelist, $setown={name}",
 	} or {
-		"Lenh: re, stop, tspeed:{so}, dspeed:{so}, autobase_y, basey:{so}, toggle_scan, tfreeze",
+		"Lenh: re, stop, tspeed:{so}, dspeed:{so}, autobase_y, basey:{so}, toggle_scan, tfreeze, antiafk",
 		"Them: r97:{s}, go97:{s}, r0:{s}, go0:{s}, tr97, tr0, ena_lowreset, go, upd, cmd_ta, cmd_tv",
 		"Whitelist & Owner: whitelistadd:{ten}, whitelistdel:{ten}, whitelist, $setown={ten}",
 	}
@@ -1457,6 +1480,12 @@ local function handleAuthorizedChatCommand(rawMsg, senderName)
 
 		if lower == "$cmd_ta" or lower == "$cmd_tv" then
 			announceCommands(lower == "$cmd_ta")
+			return
+		end
+
+		if lower == "$antiafk" or lower == "antiafk" then
+			setAntiAfkEnabled(not isAntiAfkEnabled)
+			sendAntiTagChat("Anti AFK (10p -> M): " .. (isAntiAfkEnabled and "ON" or "OFF"))
 			return
 		end
 
@@ -2398,6 +2427,15 @@ local function populateAltControls(container, startY, includeActionHeader)
 	return y + 444
 end
 
+local function createAntiAfkToggleButton(parent, name, pos)
+	local btn = createButton(parent, name, UDim2.new(1, -16, 0, 22), pos, Color3.fromRGB(50, 56, 70), "", Enum.Font.GothamBold, 10)
+	bindToggleButton(btn, "antiAfk", function() return isAntiAfkEnabled end, "[✓] Anti AFK (10p -> M): BẬT", "[ ] Anti AFK (10p -> M): TẮT", Color3.fromRGB(45, 145, 105), Color3.fromRGB(50, 56, 70))
+	btn.MouseButton1Click:Connect(function()
+		if not isUnloaded then setAntiAfkEnabled(not isAntiAfkEnabled) end
+	end)
+	return btn
+end
+
 local function buildMainGui()
 	if activeGui and activeGui.Parent then pcall(function() activeGui:Destroy() end); activeGui = nil end
 	mainFrameRef = nil
@@ -2408,7 +2446,7 @@ local function buildMainGui()
 	gui.Name, gui.ResetOnSpawn, gui.ZIndexBehavior, gui.Parent = "SkyPlatformControlGui", false, Enum.ZIndexBehavior.Sibling, playerGui
 	activeGui = gui
 
-	local panelHeight = isOwner and 486 or 570
+	local panelHeight = isOwner and 806 or 582
 	local frame = Instance.new("Frame")
 	frame.Name, frame.Size, frame.Position = "ControlPanel", UDim2.fromOffset(224, panelHeight), UDim2.fromOffset(mainGuiPos.x, mainGuiPos.y)
 	frame.BackgroundColor3, frame.BorderSizePixel = Color3.fromRGB(24, 26, 32), 0
@@ -2496,16 +2534,12 @@ local function buildMainGui()
 			end
 		end)
 
-		populateAltControls(frame, contentY + 208, false)
+		local nextY = populateAltControls(frame, contentY + 208, false)
+		createAntiAfkToggleButton(frame, "OwnerAntiAfkButton", UDim2.fromOffset(8, nextY + 2))
 	else
-		populateAltControls(frame, contentY, true)
+		local nextY = populateAltControls(frame, contentY, true)
+		createAntiAfkToggleButton(frame, "AltAntiAfkButton", UDim2.fromOffset(8, nextY + 2))
 	end
-
-	local antiAfkBtn = createButton(frame, "AntiAfkButton", UDim2.new(1, -16, 0, 22), UDim2.new(0, 8, 1, -80), Color3.fromRGB(50, 56, 70), "", Enum.Font.GothamBold, 10)
-	bindToggleButton(antiAfkBtn, "antiAfk", function() return isAntiAfkEnabled end, "[✓] Anti AFK (10p -> M): BẬT", "[ ] Anti AFK (10p -> M): TẮT", Color3.fromRGB(45, 145, 105), Color3.fromRGB(50, 56, 70))
-	antiAfkBtn.MouseButton1Click:Connect(function()
-		if not isUnloaded then setAntiAfkEnabled(not isAntiAfkEnabled) end
-	end)
 
 	local updateBtn = createButton(frame, "UpdateButton", UDim2.new(1, -16, 0, 22), UDim2.new(0, 8, 1, -54), Color3.fromRGB(35, 115, 165), "UPDATE", Enum.Font.GothamBold, 10)
 	local unloadBtn = createButton(frame, "UnloadButton", UDim2.new(1, -16, 0, 22), UDim2.new(0, 8, 1, -28), Color3.fromRGB(130, 40, 45), "UNLOAD", Enum.Font.GothamBold, 10)

@@ -14,8 +14,8 @@ while not LocalPlayer do
 	LocalPlayer = Players.LocalPlayer
 end
 
--- >>> CHỈNH TÊN OWNER TẠI ĐÂY <<<
-local OWNER_NAME = "damngald"
+-- >>> CHỈNH USERNAME OWNER TẠI ĐÂY <<<
+local OWNER_NAME = "baconmaster_kk"
 
 local cfg = {
 	defaultOwner = OWNER_NAME,
@@ -149,8 +149,7 @@ local function isPlayerOwner(plr)
 	if not plr then return false end
 	local t = normStr(cfg.ownerName)
 	if t == "" then return false end
-	if normStr(plr.Name) == t then return true end
-	return plr.DisplayName and plr.DisplayName ~= "" and normStr(plr.DisplayName) == t
+	return normStr(plr.Name) == t
 end
 
 local function refreshRole()
@@ -161,10 +160,9 @@ end
 local function isWhitelisted(plr)
 	if not plr then return false end
 	if isPlayerOwner(plr) then return true end
-	local ln, ld = string.lower(plr.Name), string.lower(plr.DisplayName or "")
+	local ln = string.lower(plr.Name)
 	for _, e in ipairs(cfg.whitelist) do
-		local le = string.lower(e)
-		if le == ln or (ld ~= "" and le == ld) then return true end
+		if string.lower(e) == ln then return true end
 	end
 	return false
 end
@@ -189,8 +187,8 @@ local function removeWl(query)
 	end
 	if #rem > 0 then return rem end
 	for _, plr in ipairs(Players:GetPlayers()) do
-		local ln, ld = string.lower(plr.Name), string.lower(plr.DisplayName or "")
-		if string.find(ln, q, 1, true) or (ld ~= "" and string.find(ld, q, 1, true)) then
+		local ln = string.lower(plr.Name)
+		if string.find(ln, q, 1, true) then
 			for i = #cfg.whitelist, 1, -1 do
 				if string.lower(cfg.whitelist[i]) == ln then table.insert(rem, cfg.whitelist[i]); table.remove(cfg.whitelist, i) end
 			end
@@ -204,11 +202,11 @@ local function findShortPlayer(query)
 	if q == "" then return nil end
 	local best, bestScore = nil, -math.huge
 	for _, plr in ipairs(Players:GetPlayers()) do
-		local ln, ld = string.lower(plr.Name), string.lower(plr.DisplayName or "")
+		local ln = string.lower(plr.Name)
 		local sc = nil
-		if ln == q or ld == q then sc = 100
-		elseif string.sub(ln, 1, #q) == q or (ld ~= "" and string.sub(ld, 1, #q) == q) then sc = 70 - math.abs(#ln - #q) * 0.2
-		elseif string.find(ln, q, 1, true) or (ld ~= "" and string.find(ld, q, 1, true)) then sc = 40 - math.abs(#ln - #q) * 0.2 end
+		if ln == q then sc = 100
+		elseif string.sub(ln, 1, #q) == q then sc = 70 - math.abs(#ln - #q) * 0.2
+		elseif string.find(ln, q, 1, true) then sc = 40 - math.abs(#ln - #q) * 0.2 end
 		if sc and sc > bestScore then bestScore, best = sc, plr end
 	end
 	return best
@@ -1487,7 +1485,7 @@ local function buildMain()
 	local tb = Instance.new("Frame"); tb.Size, tb.BackgroundColor3, tb.BorderSizePixel, tb.Parent = UDim2.new(1, 0, 0, 26), Color3.fromRGB(34, 37, 46), 0, fr
 	Instance.new("UICorner", tb).CornerRadius = UDim.new(0, 8)
 	local tl = Instance.new("TextLabel"); tl.Size, tl.Position = UDim2.new(1, -10, 1, 0), UDim2.fromOffset(8, 0)
-	tl.BackgroundTransparency, tl.Text = 1, st.isOwner and ("panel owner (" .. cfg.ownerName .. ")") or ("panel alt (" .. LocalPlayer.Name .. ")")
+	tl.BackgroundTransparency, tl.Text = 1, st.isOwner and ("panel owner (" .. LocalPlayer.Name .. ")") or ("panel alt (" .. LocalPlayer.Name .. ")")
 	tl.TextColor3, tl.Font, tl.TextSize, tl.TextXAlignment, tl.Parent = Color3.fromRGB(115, 175, 255), Enum.Font.GothamBold, 10, Enum.TextXAlignment.Left, tb
 
 	if st.isOwner then

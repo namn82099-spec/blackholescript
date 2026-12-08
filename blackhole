@@ -1,5 +1,5 @@
 -- ==========================================
--- SKY PLATFORM + MAP BREAK (ANTI AFK ON ALT & OWNER)
+-- SKY PLATFORM + MAP BREAK (FIXED REGISTER LIMIT + ANTI AFK)
 -- ==========================================
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
@@ -14,9 +14,12 @@ while not LocalPlayer do
 	LocalPlayer = Players.LocalPlayer
 end
 
+-- >>> CHỈNH TÊN OWNER TẠI ĐÂY <<<
+local OWNER_NAME = "baconmaster_kk"
+
 local cfg = {
-	defaultOwner = "baconmaster_kk",
-	ownerName = "baconmaster_kk",
+	defaultOwner = OWNER_NAME,
+	ownerName = OWNER_NAME,
 	settingsFile = "SkyPlatform_SpeedConfig.json",
 	ownerPlatFile = "SkyPlatform_SavedPoints.json",
 	ownerSettingsFile = "SkyPlatform_OwnerConfig.json",
@@ -267,7 +270,6 @@ loadPoints()
 
 local function applyConfigData(d)
 	if type(d) ~= "table" then return end
-	if type(d.ownerName) == "string" and trimStr(d.ownerName) ~= "" then cfg.ownerName = trimStr(d.ownerName) end
 	if tonumber(d.tweenSpeed) and tonumber(d.tweenSpeed) > 0 then cfg.tweenSpeed = tonumber(d.tweenSpeed) end
 	if tonumber(d.dodgeSpeed) and tonumber(d.dodgeSpeed) > 0 then cfg.dodgeSpeed = tonumber(d.dodgeSpeed) end
 	if type(d.autoBaseY) == "boolean" then cfg.autoBaseY = d.autoBaseY end
@@ -292,9 +294,10 @@ local function applyConfigData(d)
 end
 
 local function loadCfg()
-	cfg.ownerName = cfg.defaultOwner
+	cfg.ownerName = trimStr(OWNER_NAME) ~= "" and trimStr(OWNER_NAME) or cfg.defaultOwner
 	local d = readJson(getAccFile()) or readJson(cfg.ownerSettingsFile) or readJson(cfg.settingsFile)
 	if d then applyConfigData(d) end
+	cfg.ownerName = trimStr(OWNER_NAME) ~= "" and trimStr(OWNER_NAME) or cfg.defaultOwner
 	refreshRole()
 	st.manualAltPanel = false
 end
@@ -323,17 +326,6 @@ end
 loadCfg()
 
 local rebuildAllGuis = nil
-
-local function setOwnerNameGui(raw)
-	local c = trimStr(unwrapBraces(raw))
-	if c == "" then return false end
-	cfg.ownerName = c
-	refreshRole()
-	st.manualAltPanel = false
-	saveCfg()
-	if rebuildAllGuis then rebuildAllGuis() end
-	return true
-end
 
 local ANTI_TAGS = {
 	tspeed = "t_speed", dspeed = "d_speed", autobase_y = "auto_base_y", basey = "base_y",
@@ -1486,7 +1478,7 @@ local function buildMain()
 
 	local showAlt = st.isOwner and st.manualAltPanel
 	local fr = Instance.new("Frame")
-	fr.Name, fr.Size = "ControlPanel", UDim2.fromOffset(236, showAlt and 1118 or (st.isOwner and 724 or 544))
+	fr.Name, fr.Size = "ControlPanel", UDim2.fromOffset(236, showAlt and 1090 or (st.isOwner and 696 or 516))
 	fr.BackgroundColor3, fr.BorderSizePixel, fr.Active, fr.Draggable, fr.Parent = Color3.fromRGB(24, 26, 32), 0, true, true, gui
 	Instance.new("UICorner", fr).CornerRadius = UDim.new(0, 8)
 	st.mainFrame = fr
@@ -1498,13 +1490,8 @@ local function buildMain()
 	tl.BackgroundTransparency, tl.Text = 1, st.isOwner and ("panel owner (" .. cfg.ownerName .. ")") or ("panel alt (" .. LocalPlayer.Name .. ")")
 	tl.TextColor3, tl.Font, tl.TextSize, tl.TextXAlignment, tl.Parent = Color3.fromRGB(115, 175, 255), Enum.Font.GothamBold, 10, Enum.TextXAlignment.Left, tb
 
-	mkRow(fr, "OwnerNameRow", 30, "Owner Name", cfg.ownerName, "nhập tên owner...", function(raw, bx)
-		if raw == "" then bx.Text = cfg.ownerName; return end
-		setOwnerNameGui(raw)
-	end)
-
 	if st.isOwner then
-		local mtB = mkBtn(fr, "OwnerMainToggleBtn", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 56), Color3.fromRGB(165, 50, 50), "TẮT", Enum.Font.GothamBold, 12)
+		local mtB = mkBtn(fr, "OwnerMainToggleBtn", UDim2.new(1, -16, 0, 28), UDim2.fromOffset(8, 30), Color3.fromRGB(165, 50, 50), "TẮT", Enum.Font.GothamBold, 12)
 		hookUi("action", function()
 			if st.isUnloaded or not mtB or not mtB.Parent then return end
 			if st.isKillFarm then mtB.Text, mtB.BackgroundColor3 = "KILL FARM: BẬT", Color3.fromRGB(45, 170, 95)
@@ -1517,7 +1504,7 @@ local function buildMain()
 			if st.isButtonMode then goUp() else st.isActive = not st.isActive; fireUi("action"); if st.isActive then goUp() else goBack() end end
 		end)
 
-		local mdB = mkBtn(fr, "OwnerModeCheckBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 88), Color3.fromRGB(40, 43, 52), "[] Chế độ Nút bấm", Enum.Font.GothamSemibold, 10)
+		local mdB = mkBtn(fr, "OwnerModeCheckBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 62), Color3.fromRGB(40, 43, 52), "[] Chế độ Nút bấm", Enum.Font.GothamSemibold, 10)
 		mdB.MouseButton1Click:Connect(function()
 			if st.isUnloaded then return end
 			st.isButtonMode = not st.isButtonMode
@@ -1526,13 +1513,13 @@ local function buildMain()
 			fireUi("action")
 		end)
 
-		local oaB = mkBtn(fr, "OwnerOpenAltPanelBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 114), Color3.fromRGB(130, 85, 25), showAlt and "ẨN PANEL ALT" or "MỞ PANEL ALT", Enum.Font.GothamBold, 10)
+		local oaB = mkBtn(fr, "OwnerOpenAltPanelBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 88), Color3.fromRGB(130, 85, 25), showAlt and "ẨN PANEL ALT" or "MỞ PANEL ALT", Enum.Font.GothamBold, 10)
 		oaB.MouseButton1Click:Connect(function() if not st.isUnloaded then st.manualAltPanel = not st.manualAltPanel; rebuildAllGuis() end end)
 
-		local slB = mkBtn(fr, "OwnerSaveListBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 140), Color3.fromRGB(95, 65, 150), "LƯU VỊ TRÍ (LIST)", Enum.Font.GothamBold, 10)
+		local slB = mkBtn(fr, "OwnerSaveListBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 114), Color3.fromRGB(95, 65, 150), "LƯU VỊ TRÍ (LIST)", Enum.Font.GothamBold, 10)
 		slB.MouseButton1Click:Connect(function() if not st.isUnloaded then addPt() end end)
 
-		local kfB = mkBtn(fr, "OwnerKillFarmBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 166), Color3.fromRGB(40, 43, 52), "[] Kill Farm", Enum.Font.GothamBold, 10)
+		local kfB = mkBtn(fr, "OwnerKillFarmBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 140), Color3.fromRGB(40, 43, 52), "[] Kill Farm", Enum.Font.GothamBold, 10)
 		hookUi("action", function()
 			if st.isUnloaded or not kfB or not kfB.Parent then return end
 			kfB.Text = st.isKillFarm and "[✓] Kill Farm" or "[] Kill Farm"
@@ -1540,26 +1527,26 @@ local function buildMain()
 		end)
 		kfB.MouseButton1Click:Connect(function() if not st.isUnloaded then toggleKf(not st.isKillFarm) end end)
 
-		local twB = mkRow(fr, "OwnerTweenRow", 194, "Tween Speed", tostring(cfg.tweenSpeed), "200", function(raw, bx) local n = tonumber(raw); if n and n > 0 then cfg.tweenSpeed = n; saveCfg() end; bx.Text = tostring(cfg.tweenSpeed) end)
-		local dgB = mkRow(fr, "OwnerDodgeRow", 218, "Dodge Tween", tostring(cfg.dodgeSpeed), "370", function(raw, bx) local n = tonumber(raw); if n and n > 0 then cfg.dodgeSpeed = n; saveCfg() end; bx.Text = tostring(cfg.dodgeSpeed) end)
-		local byB = mkRow(fr, "OwnerBaseYRow", 242, "Base Y", tonumber(cfg.baseY) and tostring(tonumber(cfg.baseY)) or "", "400", function(raw, bx)
+		local twB = mkRow(fr, "OwnerTweenRow", 168, "Tween Speed", tostring(cfg.tweenSpeed), "200", function(raw, bx) local n = tonumber(raw); if n and n > 0 then cfg.tweenSpeed = n; saveCfg() end; bx.Text = tostring(cfg.tweenSpeed) end)
+		local dgB = mkRow(fr, "OwnerDodgeRow", 192, "Dodge Tween", tostring(cfg.dodgeSpeed), "370", function(raw, bx) local n = tonumber(raw); if n and n > 0 then cfg.dodgeSpeed = n; saveCfg() end; bx.Text = tostring(cfg.dodgeSpeed) end)
+		local byB = mkRow(fr, "OwnerBaseYRow", 216, "Base Y", tonumber(cfg.baseY) and tostring(tonumber(cfg.baseY)) or "", "400", function(raw, bx)
 			if raw == "" then cfg.baseY = nil; saveCfg(); bx.Text = ""; return end
 			local n = tonumber(raw); if n then cfg.baseY = n; cfg.autoBaseY = true; saveCfg(); fireUi("autoBaseY") end
 			bx.Text = tonumber(cfg.baseY) and tostring(tonumber(cfg.baseY)) or ""
 		end)
 
-		local abB = mkBtn(fr, "OwnerAutoBaseYBtn", UDim2.new(1, -16, 0, 20), UDim2.fromOffset(8, 268), Color3.fromRGB(32, 110, 120), "", Enum.Font.GothamBold, 9)
+		local abB = mkBtn(fr, "OwnerAutoBaseYBtn", UDim2.new(1, -16, 0, 20), UDim2.fromOffset(8, 242), Color3.fromRGB(32, 110, 120), "", Enum.Font.GothamBold, 9)
 		hookToggle(abB, "autoBaseY", function() return cfg.autoBaseY end, "[✓] Base Y (BẬT)", "[] Base Y (TẮT)", Color3.fromRGB(32, 110, 120), Color3.fromRGB(40, 43, 52))
 		abB.MouseButton1Click:Connect(function() if not st.isUnloaded then cfg.autoBaseY = not cfg.autoBaseY; saveCfg(); fireUi("autoBaseY") end end)
 
-		local scB = mkBtn(fr, "OwnerScanBtn", UDim2.new(1, -16, 0, 20), UDim2.fromOffset(8, 291), Color3.fromRGB(145, 50, 50), "", Enum.Font.GothamBold, 9)
+		local scB = mkBtn(fr, "OwnerScanBtn", UDim2.new(1, -16, 0, 20), UDim2.fromOffset(8, 265), Color3.fromRGB(145, 50, 50), "", Enum.Font.GothamBold, 9)
 		hookToggle(scB, "scan", function() return cfg.scanObstacle end, "[✓] Quét vật cản: BẬT", "[] Quét vật cản: TẮT", Color3.fromRGB(45, 125, 95), Color3.fromRGB(145, 50, 50))
 		scB.MouseButton1Click:Connect(function() if not st.isUnloaded then cfg.scanObstacle = not cfg.scanObstacle; saveCfg(); fireUi("scan") end end)
 
-		local lh = Instance.new("TextLabel"); lh.Size, lh.Position = UDim2.new(1, -16, 0, 14), UDim2.fromOffset(8, 314)
+		local lh = Instance.new("TextLabel"); lh.Size, lh.Position = UDim2.new(1, -16, 0, 14), UDim2.fromOffset(8, 288)
 		lh.BackgroundTransparency, lh.Text, lh.TextColor3, lh.Font, lh.TextSize, lh.TextXAlignment, lh.Parent = 1, "Danh sách vị trí đã lưu (chọn 1 vị trí):", Color3.fromRGB(185, 192, 208), Enum.Font.GothamSemibold, 8, Enum.TextXAlignment.Left, fr
 
-		local ls = Instance.new("ScrollingFrame"); ls.Name, ls.Size, ls.Position = "SavedPosList", UDim2.new(1, -16, 0, 56), UDim2.fromOffset(8, 329)
+		local ls = Instance.new("ScrollingFrame"); ls.Name, ls.Size, ls.Position = "SavedPosList", UDim2.new(1, -16, 0, 56), UDim2.fromOffset(8, 303)
 		ls.BackgroundColor3, ls.BorderSizePixel, ls.ScrollBarThickness, ls.CanvasSize, ls.Parent = Color3.fromRGB(30, 33, 41), 0, 3, UDim2.fromOffset(0, 0), fr
 		Instance.new("UICorner", ls).CornerRadius = UDim.new(0, 5)
 		local ll = Instance.new("UIListLayout"); ll.Padding, ll.Parent = UDim.new(0, 2), ls
@@ -1580,17 +1567,17 @@ local function buildMain()
 		end
 		hookUi("ownerList", refList); refList()
 
-		local csB = mkRow(fr, "CallSymbolRow", 390, "Ký hiệu gọi", st.callSymInput, "nhập ký hiệu...", function(raw, bx) st.callSymInput = raw:gsub(":", ""); bx.Text = st.callSymInput end)
-		local caB = mkBtn(fr, "OwnerCallAltButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 416), Color3.fromRGB(45, 145, 105), "GỌI VỊ TRÍ + KÝ HIỆU", Enum.Font.GothamBold, 9)
+		local csB = mkRow(fr, "CallSymbolRow", 364, "Ký hiệu gọi", st.callSymInput, "nhập ký hiệu...", function(raw, bx) st.callSymInput = raw:gsub(":", ""); bx.Text = st.callSymInput end)
+		local caB = mkBtn(fr, "OwnerCallAltButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 390), Color3.fromRGB(45, 145, 105), "GỌI VỊ TRÍ + KÝ HIỆU", Enum.Font.GothamBold, 9)
 		caB.MouseButton1Click:Connect(function()
 			if st.isUnloaded or not st.isOwner then return end
 			if not st.selectedIdx or not st.savedList[st.selectedIdx] then addPt() end
 			if st.selectedIdx and st.savedList[st.selectedIdx] then sendCall(st.selectedIdx, csB.Text) end
 		end)
-		local dpB = mkBtn(fr, "OwnerDeletePointButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 441), Color3.fromRGB(155, 50, 55), "XÓA VỊ TRÍ ĐANG CHỌN", Enum.Font.GothamBold, 9)
+		local dpB = mkBtn(fr, "OwnerDeletePointButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, 415), Color3.fromRGB(155, 50, 55), "XÓA VỊ TRÍ ĐANG CHỌN", Enum.Font.GothamBold, 9)
 		dpB.MouseButton1Click:Connect(function() if not st.isUnloaded then delPt() end end)
 
-		local by = showAlt and (fillAlt(fr, 468, false) + 4) or 468
+		local by = showAlt and (fillAlt(fr, 442, false) + 4) or 442
 		mkAfkBtn(fr, "OwnerAntiAfkButton", UDim2.fromOffset(8, by))
 		local upB = mkBtn(fr, "OwnerUpdateBtn", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, by + 26), Color3.fromRGB(42, 118, 175), "UPDATE", Enum.Font.GothamBold, 9)
 		upB.MouseButton1Click:Connect(function() if not st.isUnloaded then saveCfg(); rebuildAllGuis() end end)
@@ -1603,7 +1590,7 @@ local function buildMain()
 			byB.Text = tonumber(cfg.baseY) and tostring(tonumber(cfg.baseY)) or ""
 		end)
 	else
-		local ny = fillAlt(fr, 56, true)
+		local ny = fillAlt(fr, 30, true)
 		mkAfkBtn(fr, "AltAntiAfkButton", UDim2.fromOffset(8, ny + 2))
 		local unB = mkBtn(fr, "UnloadButton", UDim2.new(1, -16, 0, 22), UDim2.fromOffset(8, ny + 27), Color3.fromRGB(155, 45, 50), "UNLOAD", Enum.Font.GothamBold, 9)
 		unB.MouseButton1Click:Connect(function() unloadAll() end)

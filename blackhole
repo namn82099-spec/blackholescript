@@ -15,7 +15,7 @@ while not LocalPlayer do
 end
 
 -- >>> CHỈNH USERNAME OWNER TẠI ĐÂY <<<
-local OWNER_NAME = "baconmaster_kk"
+local OWNER_NAME = "damngald"
 
 local cfg = {
 	defaultOwner = OWNER_NAME,
